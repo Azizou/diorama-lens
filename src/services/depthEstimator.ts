@@ -1,0 +1,427 @@
+import { env, pipeline } from '@huggingface/transformers';
+import type { DepthProgress, DioramaAsset, InferenceBackend } from '../types/diorama';
+import {
+  buildDioramaDepthMapUrl,
+  depthArrayToDataUrl,
+  generateHeuristicDepthMap,
+} from '../utils/depthProcessing';
+
+export const PRIMARY_MODEL_ID = 'depth-anything/Depth-Anything-V2-Small-hf';
+export const ONNX_FALLBACK_MODEL_ID = 'onnx-community/depth-anything-v2-small';
+const MAX_TEXTURE_DIMENSION = 1280;
+
+export interface RawDepthOutput {
+  data: ArrayLike<number>;
+  width: number;
+  height: number;
+}
+
+export interface ProgressEventPayload {
+  status?: string;
+  file?: string;
+  progress?: number;
+  loaded?: number;
+  total?: number;
+}
+
+export type DepthPipelineFn = (input: string) => Promise<unknown>;
+
+export type PipelineLoaderFn = (
+  modelId: string,
+  options: {
+    device: 'webgpu' | 'wasm';
+    dtype?: 'fp32' | 'fp16' | 'q8';
+    progress_callback?: (event: ProgressEventPayload) => void;
+  },
+) => Promise<DepthPipelineFn>;
+
+export interface LoadedImageBuffer {
+  dataUrl: string;
+  width: number;
+  height: number;
+  rgba: Uint8ClampedArray;
+}
+
+export interface DepthEstimatorDependencies {
+  detectBackend?: () => Promise<'webgpu' | 'wasm'>;
+  pipelineLoader?: PipelineLoaderFn;
+  loadImageBuffer?: (source: File | string) => Promise<LoadedImageBuffer>;
+}
+
+/**
+ * Checks whether the current browser has an operational WebGPU adapter.
+ * Falls back cleanly to WASM when WebGPU is absent or adapter acquisition fails.
+ */
+export async function detectPreferredBackend(): Promise<'webgpu' | 'wasm'> {
+  if (typeof navigator === 'undefined') {
+    return 'wasm';
+  }
+  const gpu = (navigator as Navigator & { gpu?: { requestAdapter: () => Promise<unknown | null> } })
+    .gpu;
+  if (!gpu || typeof gpu.requestAdapter !== 'function') {
+    return 'wasm';
+  }
+  try {
+    const adapter = await gpu.requestAdapter();
+    return adapter ? 'webgpu' : 'wasm';
+  } catch {
+    return 'wasm';
+  }
+}
+
+/**
+ * Aggregates per-file Transformers.js download progress percentages into a smooth 0..100 figure.
+ */
+export function aggregateDownloadProgress(fileProgress: Record<string, number>): number {
+  const values = Object.values(fileProgress).filter((v) => Number.isFinite(v));
+  if (values.length === 0) {
+    return 0;
+  }
+  const sum = values.reduce((acc, v) => acc + Math.max(0, Math.min(100, v)), 0);
+  return Math.round(sum / values.length);
+}
+
+/**
+ * Extracts raw 2D depth values from the varied output structures returned by
+ * Transformers.js depth-estimation pipelines (`predicted_depth` Tensor or `depth` RawImage).
+ */
+export function extractDepthTensorData(result: unknown): RawDepthOutput {
+  const entry = Array.isArray(result) ? result[0] : result;
+  if (!entry || typeof entry !== 'object') {
+    throw new Error('Unexpected empty output from depth estimation model.');
+  }
+
+  const record = entry as Record<string, unknown>;
+
+  // Preferred high-precision float tensor (`predicted_depth`)
+  const predicted = record.predicted_depth as
+    | { data?: ArrayLike<number>; dims?: number[] }
+    | undefined;
+  if (predicted && predicted.data && Array.isArray(predicted.dims) && predicted.dims.length >= 2) {
+    const dims = predicted.dims;
+    const height = dims[dims.length - 2];
+    const width = dims[dims.length - 1];
+    if (width > 0 && height > 0) {
+      return { data: predicted.data, width, height };
+    }
+  }
+
+  // Fallback to 8-bit RawImage (`depth`)
+  const depthImage = record.depth as
+    | { data?: ArrayLike<number>; width?: number; height?: number; channels?: number }
+    | undefined;
+  if (depthImage && depthImage.data && depthImage.width && depthImage.height) {
+    const { data, width, height, channels = 1 } = depthImage;
+    if (channels <= 1) {
+      return { data, width, height };
+    }
+    const singleChannel = new Float32Array(width * height);
+    for (let i = 0; i < width * height; i++) {
+      singleChannel[i] = data[i * channels] ?? 0;
+    }
+    return { data: singleChannel, width, height };
+  }
+
+  throw new Error('Depth estimation output did not contain predicted_depth or depth image data.');
+}
+
+/**
+ * Decodes a File or image URL into a bounded-resolution canvas buffer so textures
+ * remain crisp while staying memory-safe on mobile devices.
+ */
+export async function defaultLoadImageBuffer(source: File | string): Promise<LoadedImageBuffer> {
+  const objectUrl = typeof source === 'string' ? source : URL.createObjectURL(source);
+  const shouldRevoke = typeof source !== 'string';
+
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const element = new Image();
+      element.crossOrigin = 'anonymous';
+      element.onload = () => resolve(element);
+      element.onerror = () => reject(new Error('Failed to decode the selected photograph.'));
+      element.src = objectUrl;
+    });
+
+    const naturalWidth = img.naturalWidth || img.width || 640;
+    const naturalHeight = img.naturalHeight || img.height || 480;
+    const scale = Math.min(1, MAX_TEXTURE_DIMENSION / Math.max(naturalWidth, naturalHeight));
+    const width = Math.max(16, Math.round(naturalWidth * scale));
+    const height = Math.max(16, Math.round(naturalHeight * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      throw new Error('Unable to acquire 2D canvas context while preparing image.');
+    }
+
+    ctx.drawImage(img, 0, 0, width, height);
+    const imageData = ctx.getImageData(0, 0, width, height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+
+    return {
+      dataUrl,
+      width,
+      height,
+      rgba: imageData.data,
+    };
+  } finally {
+    if (shouldRevoke) {
+      URL.revokeObjectURL(objectUrl);
+    }
+  }
+}
+
+async function defaultPipelineLoader(
+  modelId: string,
+  options: {
+    device: 'webgpu' | 'wasm';
+    dtype?: 'fp32' | 'fp16' | 'q8';
+    progress_callback?: (event: ProgressEventPayload) => void;
+  },
+): Promise<DepthPipelineFn> {
+  env.allowLocalModels = false;
+  env.useBrowserCache = true;
+
+  const instance = await pipeline('depth-estimation', modelId, {
+    device: options.device,
+    dtype: options.dtype,
+    progress_callback: options.progress_callback as never,
+  });
+
+  return (input: string) => (instance as unknown as DepthPipelineFn)(input);
+}
+
+interface ActivePipelineState {
+  fn: DepthPipelineFn;
+  backend: 'webgpu' | 'wasm';
+  modelId: string;
+}
+
+export class DepthEstimatorService {
+  private readonly detectBackend: () => Promise<'webgpu' | 'wasm'>;
+  private readonly pipelineLoader: PipelineLoaderFn;
+  private readonly loadImageBuffer: (source: File | string) => Promise<LoadedImageBuffer>;
+  private activePipeline: ActivePipelineState | null = null;
+  private loadingPromise: Promise<ActivePipelineState> | null = null;
+
+  constructor(deps: DepthEstimatorDependencies = {}) {
+    this.detectBackend = deps.detectBackend ?? detectPreferredBackend;
+    this.pipelineLoader = deps.pipelineLoader ?? defaultPipelineLoader;
+    this.loadImageBuffer = deps.loadImageBuffer ?? defaultLoadImageBuffer;
+  }
+
+  public getStatus(): { loaded: boolean; backend?: 'webgpu' | 'wasm'; modelId?: string } {
+    if (!this.activePipeline) {
+      return { loaded: false };
+    }
+    return {
+      loaded: true,
+      backend: this.activePipeline.backend,
+      modelId: this.activePipeline.modelId,
+    };
+  }
+
+  public reset(): void {
+    this.activePipeline = null;
+    this.loadingPromise = null;
+  }
+
+  private async ensurePipeline(
+    onProgress?: (progress: DepthProgress) => void,
+  ): Promise<ActivePipelineState> {
+    if (this.activePipeline) {
+      return this.activePipeline;
+    }
+    if (this.loadingPromise) {
+      return this.loadingPromise;
+    }
+
+    this.loadingPromise = this.initializePipelineWithFallbacks(onProgress)
+      .then((state) => {
+        this.activePipeline = state;
+        return state;
+      })
+      .finally(() => {
+        this.loadingPromise = null;
+      });
+
+    return this.loadingPromise;
+  }
+
+  private async initializePipelineWithFallbacks(
+    onProgress?: (progress: DepthProgress) => void,
+  ): Promise<ActivePipelineState> {
+    const preferredBackend = await this.detectBackend();
+    const attempts: Array<{ modelId: string; device: 'webgpu' | 'wasm'; dtype: 'fp32' | 'q8' }> =
+      preferredBackend === 'webgpu'
+        ? [
+            { modelId: PRIMARY_MODEL_ID, device: 'webgpu', dtype: 'fp32' },
+            { modelId: ONNX_FALLBACK_MODEL_ID, device: 'webgpu', dtype: 'fp32' },
+            { modelId: PRIMARY_MODEL_ID, device: 'wasm', dtype: 'q8' },
+            { modelId: ONNX_FALLBACK_MODEL_ID, device: 'wasm', dtype: 'q8' },
+          ]
+        : [
+            { modelId: PRIMARY_MODEL_ID, device: 'wasm', dtype: 'q8' },
+            { modelId: ONNX_FALLBACK_MODEL_ID, device: 'wasm', dtype: 'q8' },
+          ];
+
+    let lastError: unknown = null;
+
+    for (const attempt of attempts) {
+      const fileProgress: Record<string, number> = {};
+      onProgress?.({
+        stage: 'loading-model',
+        progress: 6,
+        backend: attempt.device,
+        modelId: attempt.modelId,
+        message: `Loading Depth Anything V2 (${attempt.device.toUpperCase()})…`,
+      });
+
+      try {
+        const fn = await this.pipelineLoader(attempt.modelId, {
+          device: attempt.device,
+          dtype: attempt.dtype,
+          progress_callback: (event) => {
+            if (event.file && typeof event.progress === 'number') {
+              fileProgress[event.file] = event.progress;
+              const aggregate = aggregateDownloadProgress(fileProgress);
+              onProgress?.({
+                stage: 'loading-model',
+                progress: Math.max(8, Math.min(82, Math.round(8 + aggregate * 0.74))),
+                backend: attempt.device,
+                modelId: attempt.modelId,
+                message: `Caching model weights (${attempt.device.toUpperCase()}) · ${aggregate}%`,
+              });
+            } else if (event.status === 'ready') {
+              onProgress?.({
+                stage: 'loading-model',
+                progress: 82,
+                backend: attempt.device,
+                modelId: attempt.modelId,
+                message: `Depth Anything V2 ready on ${attempt.device.toUpperCase()}`,
+              });
+            }
+          },
+        });
+
+        return {
+          fn,
+          backend: attempt.device,
+          modelId: attempt.modelId,
+        };
+      } catch (err) {
+        lastError = err;
+      }
+    }
+
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('Unable to load Depth Anything V2 model weights.');
+  }
+
+  public async estimateDepth(
+    source: File | string,
+    title: string,
+    onProgress?: (progress: DepthProgress) => void,
+  ): Promise<DioramaAsset> {
+    const buffer = await this.loadImageBuffer(source);
+
+    const pipelineState = await this.ensurePipeline(onProgress);
+
+    onProgress?.({
+      stage: 'inferring',
+      progress: 86,
+      backend: pipelineState.backend,
+      modelId: pipelineState.modelId,
+      message: `Estimating monocular depth via ${pipelineState.backend.toUpperCase()}…`,
+    });
+
+    const rawResult = await pipelineState.fn(buffer.dataUrl);
+    const extracted = extractDepthTensorData(rawResult);
+
+    onProgress?.({
+      stage: 'processing',
+      progress: 94,
+      backend: pipelineState.backend,
+      modelId: pipelineState.modelId,
+      message: 'Sculpting edge-clamped shadowbox relief…',
+    });
+
+    const depthMapUrl = buildDioramaDepthMapUrl(
+      extracted.data,
+      extracted.width,
+      extracted.height,
+    );
+
+    const asset: DioramaAsset = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      title,
+      imageUrl: buffer.dataUrl,
+      depthMapUrl,
+      width: buffer.width,
+      height: buffer.height,
+      aspectRatio: buffer.width / buffer.height,
+      backend: pipelineState.backend,
+      modelId: pipelineState.modelId,
+    };
+
+    onProgress?.({
+      stage: 'ready',
+      progress: 100,
+      backend: pipelineState.backend,
+      modelId: pipelineState.modelId,
+      message: 'Diorama ready',
+    });
+
+    return asset;
+  }
+
+  /**
+   * Builds a diorama using the local heuristic depth estimator if the user is offline
+   * before model weights have been cached.
+   */
+  public async estimateHeuristicFallback(
+    source: File | string,
+    title: string,
+    onProgress?: (progress: DepthProgress) => void,
+  ): Promise<DioramaAsset> {
+    const buffer = await this.loadImageBuffer(source);
+    onProgress?.({
+      stage: 'processing',
+      progress: 75,
+      backend: 'heuristic',
+      modelId: 'offline-perceptual-fallback',
+      message: 'Generating offline perceptual relief preview…',
+    });
+
+    const depth = generateHeuristicDepthMap(buffer.rgba, buffer.width, buffer.height);
+    const depthMapUrl = depthArrayToDataUrl(depth, buffer.width, buffer.height);
+
+    const backend: InferenceBackend = 'heuristic';
+    const asset: DioramaAsset = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      title,
+      imageUrl: buffer.dataUrl,
+      depthMapUrl,
+      width: buffer.width,
+      height: buffer.height,
+      aspectRatio: buffer.width / buffer.height,
+      backend,
+      modelId: 'offline-perceptual-fallback',
+    };
+
+    onProgress?.({
+      stage: 'ready',
+      progress: 100,
+      backend,
+      modelId: asset.modelId,
+      message: 'Offline preview ready',
+    });
+
+    return asset;
+  }
+}
+
+export const depthEstimatorService = new DepthEstimatorService();
