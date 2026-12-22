@@ -518,11 +518,15 @@ describe('App end-to-end orchestration', () => {
 
     render(<App estimator={estimator} />);
 
+    expect(screen.getByTestId('app-shell')).toHaveClass('overflow-y-auto');
+
     await user.click(screen.getByRole('button', { name: /Highland Stag/i }));
 
     await waitFor(() => {
       expect(screen.getByTestId('mock-diorama-scene')).toBeInTheDocument();
     });
+
+    expect(screen.getByTestId('app-shell')).toHaveClass('overflow-hidden');
 
     await user.click(screen.getByRole('button', { name: /Export High-Res Snapshot/i }));
     await user.click(screen.getByRole('button', { name: /Export Looping Parallax Video/i }));

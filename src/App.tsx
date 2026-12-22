@@ -303,7 +303,12 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
     progress.stage === 'error';
 
   return (
-    <div className="relative h-full w-full overflow-hidden bg-[#0d0c0a]">
+    <div
+      data-testid="app-shell"
+      className={`relative h-full w-full bg-[#0d0c0a] ${
+        asset ? 'overflow-hidden' : 'museum-scroll overflow-x-hidden overflow-y-auto'
+      }`}
+    >
       {!asset ? (
         <UploadStage
           samples={samples}

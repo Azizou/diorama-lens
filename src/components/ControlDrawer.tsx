@@ -124,7 +124,7 @@ export function ControlDrawer({
           </div>
 
           {/* Scrollable Body */}
-          <div className="museum-scroll flex-1 space-y-5 overflow-y-auto px-4 py-4">
+          <div className="museum-scroll min-h-0 flex-1 space-y-5 overflow-y-auto overscroll-contain touch-pan-y px-4 py-4">
             {/* Multi-Side Quick Camera Perspectives */}
             {populatedSides.length > 1 && onFocusSide && (
               <div className="rounded-xl border border-[#d6c198]/14 bg-[#14120f] p-3">

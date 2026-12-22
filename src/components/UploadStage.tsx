@@ -227,7 +227,7 @@ export function UploadStage({
       </header>
 
       {/* Main Studio Entrance */}
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-center px-6 py-5 sm:py-8">
+      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col justify-start px-6 pt-5 pb-14 sm:pt-8 sm:pb-16">
         <div className="mx-auto max-w-2xl text-center">
           <h1 className="font-display text-4xl leading-[1.08] font-semibold tracking-tight text-[#f6f1e8] sm:text-5xl md:text-[3.3rem]">
             Frame any photograph in sculptural museum depth.
