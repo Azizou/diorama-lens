@@ -4,6 +4,7 @@ import type { InferenceBackend } from '../types/diorama';
 export interface TopBarProps {
   title: string;
   backend: InferenceBackend;
+  sideCount?: number;
   onNewPhoto: () => void;
   onResetView: () => void;
   gyroSupported: boolean;
@@ -16,6 +17,7 @@ export interface TopBarProps {
 export function TopBar({
   title,
   backend,
+  sideCount = 1,
   onNewPhoto,
   onResetView,
   gyroSupported,
@@ -46,6 +48,17 @@ export function TopBar({
           <span className="font-display max-w-[180px] truncate text-base font-semibold text-[#f5efe5]">
             {title}
           </span>
+          {sideCount > 1 && (
+            <>
+              <span className="h-3.5 w-px bg-[#d6c198]/20" aria-hidden="true" />
+              <span
+                data-testid="side-count-badge"
+                className="font-mono text-[10px] tracking-wider text-[#cfc4b0] uppercase"
+              >
+                {sideCount} Sides
+              </span>
+            </>
+          )}
           <span className="h-3.5 w-px bg-[#d6c198]/20" aria-hidden="true" />
           <span
             data-testid="backend-badge"

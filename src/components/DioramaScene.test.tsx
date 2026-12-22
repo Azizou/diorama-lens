@@ -47,6 +47,19 @@ const sampleAsset: DioramaAsset = {
   aspectRatio: 4 / 3,
   backend: 'webgpu',
   modelId: 'depth-anything/Depth-Anything-V2-Small-hf',
+  sides: {
+    back: {
+      side: 'back',
+      title: 'Highland Stag',
+      imageUrl: 'data:image/jpeg;base64,PHOTO',
+      depthMapUrl: 'data:image/png;base64,DEPTH',
+      width: 1200,
+      height: 900,
+      aspectRatio: 4 / 3,
+      backend: 'webgpu',
+      modelId: 'depth-anything/Depth-Anything-V2-Small-hf',
+    },
+  },
 };
 
 describe('DioramaScene component', () => {
@@ -191,7 +204,11 @@ describe('DioramaScene component', () => {
 
     const { container } = render(
       <DioramaScene
-        asset={{ ...sampleAsset, imageUrl: 'https://example.com/photo.jpg' }}
+        asset={{
+          ...sampleAsset,
+          imageUrl: 'https://example.com/photo.jpg',
+          sides: {},
+        }}
         settings={DEFAULT_DIORAMA_SETTINGS}
         gyroEnabled={false}
         gyroTilt={{ x: 0, y: 0 }}
@@ -214,6 +231,50 @@ describe('DioramaScene component', () => {
 
     const loadedMat = reliefMesh?.querySelector('meshstandardmaterial');
     expect(loadedMat?.getAttribute('color')).toBe('#ffffff');
+    loadSpy.mockRestore();
+    consoleErr.mockRestore();
+  });
+
+  it('renders multiple side wall meshes and updates camera for focusSideRequest', () => {
+    const consoleErr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const loadSpy = vi
+      .spyOn(THREE.TextureLoader.prototype, 'load')
+      .mockImplementation((_url, onLoad) => {
+        const tex = new THREE.Texture();
+        onLoad?.(tex);
+        return tex;
+      });
+
+    const multiAsset: DioramaAsset = {
+      ...sampleAsset,
+      sides: {
+        back: sampleAsset.sides.back!,
+        left: { ...sampleAsset.sides.back!, side: 'left', title: 'Left Wall' },
+        right: { ...sampleAsset.sides.back!, side: 'right', title: 'Right Wall' },
+        floor: { ...sampleAsset.sides.back!, side: 'floor', title: 'Floor' },
+        ceiling: { ...sampleAsset.sides.back!, side: 'ceiling', title: 'Ceiling' },
+      },
+    };
+
+    const { container } = render(
+      <DioramaScene
+        asset={multiAsset}
+        settings={DEFAULT_DIORAMA_SETTINGS}
+        gyroEnabled={false}
+        gyroTilt={{ x: 0, y: 0 }}
+        resetSignal={0}
+        focusSideRequest={{ side: 'left', seq: 1 }}
+        exportPoseProgressRef={{ current: null }}
+      />,
+    );
+
+    expect(container.querySelector('[name="diorama-relief-mesh"]')).toBeInTheDocument();
+    expect(container.querySelector('[name="diorama-relief-mesh-left"]')).toBeInTheDocument();
+    expect(container.querySelector('[name="diorama-relief-mesh-right"]')).toBeInTheDocument();
+    expect(container.querySelector('[name="diorama-relief-mesh-floor"]')).toBeInTheDocument();
+    expect(container.querySelector('[name="diorama-relief-mesh-ceiling"]')).toBeInTheDocument();
+    expect(mockCamera.position.x).toBeGreaterThan(1);
+
     loadSpy.mockRestore();
     consoleErr.mockRestore();
   });

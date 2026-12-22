@@ -1,19 +1,41 @@
 import { OrbitControls } from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Component, type MutableRefObject, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Component,
+  type MutableRefObject,
+  type ReactNode,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import type { TiltVector } from '../hooks/useDeviceOrientation';
-import type { DioramaAsset, DioramaSettings } from '../types/diorama';
 import {
-  CAMERA_CONSTRAINTS,
+  DIORAMA_SIDES,
+  type DioramaAsset,
+  type DioramaSettings,
+  type DioramaSide,
+  type DioramaSideAsset,
+} from '../types/diorama';
+import {
+  type BoxDimensions,
   computeBoxDimensions,
   computeParallaxLoopPose,
+  computeSidePanelTransform,
   createCurvedDioramaGeometry,
   createFrameSurfaceTexture,
   FRAME_STYLES,
+  getCameraConstraints,
+  getSideFocusPose,
   kelvinToHex,
 } from '../utils/dioramaGeometry';
+
+export interface FocusSideRequest {
+  side: DioramaSide;
+  seq: number;
+}
 
 export interface DioramaSceneProps {
   asset: DioramaAsset;
@@ -21,6 +43,7 @@ export interface DioramaSceneProps {
   gyroEnabled: boolean;
   gyroTilt: TiltVector;
   resetSignal: number;
+  focusSideRequest?: FocusSideRequest | null;
   exportPoseProgressRef: MutableRefObject<number | null>;
   onCanvasReady?: (canvas: HTMLCanvasElement | null) => void;
 }
@@ -31,6 +54,7 @@ interface ShadowboxContentProps {
   gyroEnabled: boolean;
   gyroTilt: TiltVector;
   resetSignal: number;
+  focusSideRequest?: FocusSideRequest | null;
   exportPoseProgressRef: MutableRefObject<number | null>;
 }
 
@@ -107,35 +131,140 @@ function createGlassGlintTexture(): THREE.CanvasTexture | null {
   return tex;
 }
 
+interface DioramaPanelMeshProps {
+  assetId: string;
+  sideAsset: DioramaSideAsset;
+  dims: BoxDimensions;
+  hasAdjacentWalls: boolean;
+  settings: DioramaSettings;
+  placeholderColor: string;
+}
+
+function DioramaPanelMesh({
+  assetId,
+  sideAsset,
+  dims,
+  hasAdjacentWalls,
+  settings,
+  placeholderColor,
+}: DioramaPanelMeshProps) {
+  const materialRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const colorTexture = useLoadedTexture(sideAsset.imageUrl, true);
+  const depthTexture = useLoadedTexture(sideAsset.depthMapUrl, false);
+  const depthPreviewTexture = useLoadedTexture(sideAsset.depthMapUrl, true);
+  const activeMap = settings.showDepthMap ? depthPreviewTexture : colorTexture;
+
+  useEffect(() => {
+    const material = materialRef.current;
+    if (!material) return;
+    material.map = activeMap;
+    material.displacementMap = depthTexture;
+    material.needsUpdate = true;
+  }, [activeMap, depthTexture]);
+
+  const transform = useMemo(
+    () => computeSidePanelTransform(sideAsset.side, dims, hasAdjacentWalls),
+    [sideAsset.side, dims, hasAdjacentWalls],
+  );
+
+  const segmentsX = sideAsset.side === 'back' ? 192 : 128;
+  const segmentsY = sideAsset.side === 'back' ? 144 : 112;
+  const effectiveCurvature = settings.backdropCurvature * transform.curvatureFactor;
+  const effectiveDisplacement = settings.depthIntensity * transform.displacementFactor;
+
+  const geometry = useMemo(
+    () =>
+      createCurvedDioramaGeometry(
+        transform.width,
+        transform.height,
+        segmentsX,
+        segmentsY,
+        effectiveCurvature,
+      ),
+    [transform.width, transform.height, segmentsX, segmentsY, effectiveCurvature],
+  );
+
+  useEffect(() => {
+    return () => {
+      geometry.dispose();
+    };
+  }, [geometry]);
+
+  const meshName =
+    sideAsset.side === 'back' ? 'diorama-relief-mesh' : `diorama-relief-mesh-${sideAsset.side}`;
+
+  return (
+    <mesh
+      name={meshName}
+      geometry={geometry}
+      position={transform.position}
+      rotation={transform.rotation}
+      castShadow
+      receiveShadow
+    >
+      <meshStandardMaterial
+        ref={materialRef}
+        key={`${assetId}-${sideAsset.side}-${settings.showDepthMap ? 'depth' : 'photo'}-${activeMap ? 'map' : 'nomap'}-${depthTexture ? 'disp' : 'nodisp'}`}
+        color={activeMap ? '#ffffff' : placeholderColor}
+        map={activeMap ?? null}
+        displacementMap={depthTexture ?? null}
+        displacementScale={depthTexture ? effectiveDisplacement : 0}
+        displacementBias={depthTexture ? -effectiveDisplacement * 0.14 : 0}
+        roughness={0.78}
+        metalness={0.04}
+      />
+    </mesh>
+  );
+}
+
+function resolvePopulatedSides(asset: DioramaAsset): DioramaSideAsset[] {
+  const fromMap = DIORAMA_SIDES.map((side) => asset.sides?.[side]).filter(
+    (entry): entry is DioramaSideAsset => Boolean(entry),
+  );
+  if (fromMap.length > 0) {
+    return fromMap;
+  }
+  return [
+    {
+      side: 'back',
+      title: asset.title,
+      imageUrl: asset.imageUrl,
+      depthMapUrl: asset.depthMapUrl,
+      width: asset.width,
+      height: asset.height,
+      aspectRatio: asset.aspectRatio,
+      backend: asset.backend,
+      modelId: asset.modelId,
+    },
+  ];
+}
+
 function ShadowboxInterior({
   asset,
   settings,
   gyroEnabled,
   gyroTilt,
   resetSignal,
+  focusSideRequest,
   exportPoseProgressRef,
 }: ShadowboxContentProps) {
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
-  const reliefMaterialRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const autoTimeRef = useRef(0);
   const { camera } = useThree();
 
-  const dims = useMemo(() => computeBoxDimensions(asset.aspectRatio), [asset.aspectRatio]);
+  const populatedSides = useMemo(() => resolvePopulatedSides(asset), [asset]);
+  const hasAdjacentWalls = useMemo(
+    () => populatedSides.some((entry) => entry.side !== 'back'),
+    [populatedSides],
+  );
+  const constraints = useMemo(() => getCameraConstraints(hasAdjacentWalls), [hasAdjacentWalls]);
+
+  const dims = useMemo(
+    () => computeBoxDimensions(asset.aspectRatio, 3.8, 2.85, hasAdjacentWalls),
+    [asset.aspectRatio, hasAdjacentWalls],
+  );
   const frameStyle = FRAME_STYLES[settings.frameStyle];
   const spotlightHex = useMemo(() => kelvinToHex(settings.lightingWarmth), [settings.lightingWarmth]);
-
-  const colorTexture = useLoadedTexture(asset.imageUrl, true);
-  const depthTexture = useLoadedTexture(asset.depthMapUrl, false);
-  const depthPreviewTexture = useLoadedTexture(asset.depthMapUrl, true);
-  const activeMap = settings.showDepthMap ? depthPreviewTexture : colorTexture;
-
-  useEffect(() => {
-    const material = reliefMaterialRef.current;
-    if (!material) return;
-    material.map = activeMap;
-    material.displacementMap = depthTexture;
-    material.needsUpdate = true;
-  }, [activeMap, depthTexture]);
 
   const frameTexture = useMemo(() => createFrameSurfaceTexture(frameStyle), [frameStyle]);
   const glassGlintTexture = useMemo(() => createGlassGlintTexture(), []);
@@ -152,39 +281,33 @@ function ShadowboxInterior({
     };
   }, [glassGlintTexture]);
 
-  const reliefGeometry = useMemo(
-    () =>
-      createCurvedDioramaGeometry(
-        dims.photoWidth,
-        dims.photoHeight,
-        192,
-        144,
-        settings.backdropCurvature,
-      ),
-    [dims.photoWidth, dims.photoHeight, settings.backdropCurvature],
-  );
-
-  useEffect(() => {
-    return () => {
-      reliefGeometry.dispose();
-    };
-  }, [reliefGeometry]);
-
   // Reset camera smoothly when resetSignal increments
   useEffect(() => {
-    camera.position.set(0, 0.05, CAMERA_CONSTRAINTS.defaultDistance);
+    camera.position.set(0, 0.05, constraints.defaultDistance);
     if (controlsRef.current) {
       controlsRef.current.target.set(0, 0, 0);
       controlsRef.current.update();
     }
-  }, [resetSignal, camera]);
+  }, [resetSignal, camera, constraints.defaultDistance]);
+
+  // Move camera to inspect a requested side wall
+  useEffect(() => {
+    if (!focusSideRequest) return;
+    const pose = getSideFocusPose(focusSideRequest.side, constraints.defaultDistance);
+    camera.position.set(pose.x, pose.y, pose.z);
+    camera.lookAt(0, 0, 0);
+    if (controlsRef.current) {
+      controlsRef.current.target.set(0, 0, 0);
+      controlsRef.current.update();
+    }
+  }, [focusSideRequest, camera, constraints.defaultDistance]);
 
   useFrame((_, delta) => {
     const exportProgress = exportPoseProgressRef.current;
 
     // 1. Imperative seamless loop pose during video export
     if (exportProgress !== null) {
-      const pose = computeParallaxLoopPose(exportProgress, CAMERA_CONSTRAINTS.defaultDistance);
+      const pose = computeParallaxLoopPose(exportProgress, constraints.defaultDistance);
       camera.position.set(pose.x, pose.y, pose.z);
       camera.lookAt(0, 0, 0);
       return;
@@ -193,7 +316,7 @@ function ShadowboxInterior({
     // 2. Smooth auto-parallax gallery walk-by
     if (settings.autoParallax && !gyroEnabled) {
       autoTimeRef.current = (autoTimeRef.current + delta * 0.14) % 1;
-      const pose = computeParallaxLoopPose(autoTimeRef.current, CAMERA_CONSTRAINTS.defaultDistance);
+      const pose = computeParallaxLoopPose(autoTimeRef.current, constraints.defaultDistance);
       camera.position.lerp(new THREE.Vector3(pose.x, pose.y, pose.z), Math.min(1, delta * 3.5));
       camera.lookAt(0, 0, 0);
       controlsRef.current?.update();
@@ -204,7 +327,7 @@ function ShadowboxInterior({
     if (gyroEnabled) {
       const targetX = gyroTilt.x * 1.65;
       const targetY = -gyroTilt.y * 0.95;
-      const distance = camera.position.length() || CAMERA_CONSTRAINTS.defaultDistance;
+      const distance = camera.position.length() || constraints.defaultDistance;
       const zSq = Math.max(1.5, distance * distance - targetX * targetX - targetY * targetY);
       const targetPos = new THREE.Vector3(targetX, targetY, Math.sqrt(zSq));
       camera.position.lerp(targetPos, Math.min(1, delta * 6.5));
@@ -229,28 +352,35 @@ function ShadowboxInterior({
       <color attach="background" args={['#0d0c0a']} />
 
       {/* Warm museum gallery ambient + directional overhead track spotlights */}
-      <ambientLight intensity={0.34} color="#f5e9d6" />
-      <hemisphereLight args={[spotlightHex, '#181410', 0.42]} />
+      <ambientLight intensity={hasAdjacentWalls ? 0.44 : 0.34} color="#f5e9d6" />
+      <hemisphereLight args={[spotlightHex, '#181410', hasAdjacentWalls ? 0.52 : 0.42]} />
 
       {/* Primary overhead museum spotlight angled down into the shadowbox */}
       <spotLight
         position={[0, dims.outerHeight * 1.15, 2.55]}
-        angle={0.78}
+        angle={0.84}
         penumbra={0.85}
         intensity={18}
-        distance={14}
+        distance={15}
         decay={1.55}
         color={spotlightHex}
         castShadow
       />
 
-      {/* Secondary sculptural raking side light to reveal 3D relief contours */}
-      <directionalLight
-        position={[2.4, 1.8, 3.2]}
-        intensity={1.35}
-        color={spotlightHex}
-      />
-      <directionalLight position={[-2.2, -0.6, 2.4]} intensity={0.42} color="#dce4f2" />
+      {/* Interior gallery fill light so deep multi-side walls stay warmly illuminated */}
+      {hasAdjacentWalls && (
+        <pointLight
+          position={[0, dims.photoHeight * 0.22, dims.wallCenterZ + 0.15]}
+          intensity={3.6}
+          distance={6.5}
+          decay={1.6}
+          color={spotlightHex}
+        />
+      )}
+
+      {/* Secondary sculptural raking side lights to reveal 3D relief contours */}
+      <directionalLight position={[2.4, 1.8, 3.2]} intensity={1.35} color={spotlightHex} />
+      <directionalLight position={[-2.2, -0.6, 2.4]} intensity={0.48} color="#dce4f2" />
 
       {/* Museum Display Shadowbox Group */}
       <group name="museum-shadowbox">
@@ -296,7 +426,7 @@ function ShadowboxInterior({
           <meshStandardMaterial color={frameStyle.bevelAccentColor} roughness={0.34} metalness={0.72} />
         </mesh>
 
-        {/* Matte recessed museum interior chamber walls */}
+        {/* Matte recessed museum interior chamber backing walls */}
         <mesh position={[0, 0, dims.backWallZ]} receiveShadow>
           <planeGeometry args={[dims.photoWidth + 0.04, dims.photoHeight + 0.04]} />
           <meshStandardMaterial color={frameStyle.innerMatColor} roughness={0.95} metalness={0.02} />
@@ -319,7 +449,7 @@ function ShadowboxInterior({
         </mesh>
 
         {/* Subtle recessed overhead museum light bar inside the top chamber */}
-        <mesh position={[0, dims.photoHeight / 2 - 0.045, 0.15]}>
+        <mesh position={[0, dims.photoHeight / 2 - 0.045, dims.glassZ - 0.14]}>
           <boxGeometry args={[dims.photoWidth * 0.56, 0.018, 0.05]} />
           <meshStandardMaterial
             color={spotlightHex}
@@ -335,26 +465,18 @@ function ShadowboxInterior({
           <meshStandardMaterial color="#b89452" roughness={0.32} metalness={0.82} />
         </mesh>
 
-        {/* High-resolution curved, edge-clamped displaced photograph relief mesh */}
-        <mesh
-          name="diorama-relief-mesh"
-          geometry={reliefGeometry}
-          position={[0, 0, dims.photoBaseZ]}
-          castShadow
-          receiveShadow
-        >
-          <meshStandardMaterial
-            ref={reliefMaterialRef}
-            key={`${asset.id}-${settings.showDepthMap ? 'depth' : 'photo'}-${activeMap ? 'map' : 'nomap'}-${depthTexture ? 'disp' : 'nodisp'}`}
-            color={activeMap ? '#ffffff' : frameStyle.innerMatColor}
-            map={activeMap ?? null}
-            displacementMap={depthTexture ?? null}
-            displacementScale={depthTexture ? settings.depthIntensity : 0}
-            displacementBias={depthTexture ? -settings.depthIntensity * 0.14 : 0}
-            roughness={0.78}
-            metalness={0.04}
+        {/* Displaced 3D relief panels for every populated diorama side */}
+        {populatedSides.map((sideAsset) => (
+          <DioramaPanelMesh
+            key={`${asset.id}-${sideAsset.side}`}
+            assetId={asset.id}
+            sideAsset={sideAsset}
+            dims={dims}
+            hasAdjacentWalls={hasAdjacentWalls}
+            settings={settings}
+            placeholderColor={frameStyle.innerMatColor}
           />
-        </mesh>
+        ))}
 
         {/* Subtle reflective front museum glass pane */}
         {settings.glassReflection > 0.01 && (
@@ -398,12 +520,12 @@ function ShadowboxInterior({
         dampingFactor={0.065}
         rotateSpeed={0.62}
         zoomSpeed={0.75}
-        minAzimuthAngle={CAMERA_CONSTRAINTS.minAzimuthAngle}
-        maxAzimuthAngle={CAMERA_CONSTRAINTS.maxAzimuthAngle}
-        minPolarAngle={CAMERA_CONSTRAINTS.minPolarAngle}
-        maxPolarAngle={CAMERA_CONSTRAINTS.maxPolarAngle}
-        minDistance={CAMERA_CONSTRAINTS.minDistance}
-        maxDistance={CAMERA_CONSTRAINTS.maxDistance}
+        minAzimuthAngle={constraints.minAzimuthAngle}
+        maxAzimuthAngle={constraints.maxAzimuthAngle}
+        minPolarAngle={constraints.minPolarAngle}
+        maxPolarAngle={constraints.maxPolarAngle}
+        minDistance={constraints.minDistance}
+        maxDistance={constraints.maxDistance}
       />
     </>
   );
@@ -448,9 +570,13 @@ export function DioramaScene({
   gyroEnabled,
   gyroTilt,
   resetSignal,
+  focusSideRequest = null,
   exportPoseProgressRef,
   onCanvasReady,
 }: DioramaSceneProps) {
+  const isMultiSide = Object.keys(asset.sides ?? {}).some((side) => side !== 'back');
+  const constraints = getCameraConstraints(isMultiSide);
+
   useEffect(() => {
     return () => {
       onCanvasReady?.(null);
@@ -467,7 +593,7 @@ export function DioramaScene({
         <Canvas
           shadows
           dpr={[1, 2]}
-          camera={{ position: [0, 0.05, CAMERA_CONSTRAINTS.defaultDistance], fov: 38, near: 0.1, far: 40 }}
+          camera={{ position: [0, 0.05, constraints.defaultDistance], fov: 38, near: 0.1, far: 40 }}
           gl={{
             antialias: true,
             preserveDrawingBuffer: true,
@@ -484,6 +610,7 @@ export function DioramaScene({
             gyroEnabled={gyroEnabled}
             gyroTilt={gyroTilt}
             resetSignal={resetSignal}
+            focusSideRequest={focusSideRequest}
             exportPoseProgressRef={exportPoseProgressRef}
           />
         </Canvas>

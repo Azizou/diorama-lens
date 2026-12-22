@@ -1,5 +1,13 @@
 import { env, pipeline } from '@huggingface/transformers';
-import type { DepthProgress, DioramaAsset, InferenceBackend } from '../types/diorama';
+import {
+  type DepthProgress,
+  type DioramaAsset,
+  type DioramaSide,
+  type DioramaSideAsset,
+  type InferenceBackend,
+  SIDE_METADATA,
+  type SideImageInput,
+} from '../types/diorama';
 import {
   buildDioramaDepthMapUrl,
   depthArrayToDataUrl,
@@ -199,6 +207,29 @@ interface ActivePipelineState {
   modelId: string;
 }
 
+function buildCombinedAsset(
+  title: string,
+  sides: Partial<Record<DioramaSide, DioramaSideAsset>>,
+): DioramaAsset {
+  const primary = sides.back ?? Object.values(sides)[0];
+  if (!primary) {
+    throw new Error('At least one side image is required to build a diorama.');
+  }
+
+  return {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    title,
+    imageUrl: primary.imageUrl,
+    depthMapUrl: primary.depthMapUrl,
+    width: primary.width,
+    height: primary.height,
+    aspectRatio: primary.aspectRatio,
+    backend: primary.backend,
+    modelId: primary.modelId,
+    sides,
+  };
+}
+
 export class DepthEstimatorService {
   private readonly detectBackend: () => Promise<'webgpu' | 'wasm'>;
   private readonly pipelineLoader: PipelineLoaderFn;
@@ -230,6 +261,7 @@ export class DepthEstimatorService {
 
   private async ensurePipeline(
     onProgress?: (progress: DepthProgress) => void,
+    totalSides = 1,
   ): Promise<ActivePipelineState> {
     if (this.activePipeline) {
       return this.activePipeline;
@@ -238,7 +270,7 @@ export class DepthEstimatorService {
       return this.loadingPromise;
     }
 
-    this.loadingPromise = this.initializePipelineWithFallbacks(onProgress)
+    this.loadingPromise = this.initializePipelineWithFallbacks(onProgress, totalSides)
       .then((state) => {
         this.activePipeline = state;
         return state;
@@ -252,6 +284,7 @@ export class DepthEstimatorService {
 
   private async initializePipelineWithFallbacks(
     onProgress?: (progress: DepthProgress) => void,
+    totalSides = 1,
   ): Promise<ActivePipelineState> {
     const preferredBackend = await this.detectBackend();
     const attempts: Array<{ modelId: string; device: 'webgpu' | 'wasm'; dtype: 'fp32' | 'q8' }> =
@@ -268,6 +301,7 @@ export class DepthEstimatorService {
           ];
 
     let lastError: unknown = null;
+    const modelBudget = totalSides > 1 ? 58 : 74;
 
     for (const attempt of attempts) {
       const fileProgress: Record<string, number> = {};
@@ -276,6 +310,8 @@ export class DepthEstimatorService {
         progress: 6,
         backend: attempt.device,
         modelId: attempt.modelId,
+        completedSides: 0,
+        totalSides,
         message: `Loading Depth Anything V2 (${attempt.device.toUpperCase()})…`,
       });
 
@@ -289,17 +325,21 @@ export class DepthEstimatorService {
               const aggregate = aggregateDownloadProgress(fileProgress);
               onProgress?.({
                 stage: 'loading-model',
-                progress: Math.max(8, Math.min(82, Math.round(8 + aggregate * 0.74))),
+                progress: Math.max(8, Math.min(8 + modelBudget, Math.round(8 + (aggregate / 100) * modelBudget))),
                 backend: attempt.device,
                 modelId: attempt.modelId,
+                completedSides: 0,
+                totalSides,
                 message: `Caching model weights (${attempt.device.toUpperCase()}) · ${aggregate}%`,
               });
             } else if (event.status === 'ready') {
               onProgress?.({
                 stage: 'loading-model',
-                progress: 82,
+                progress: 8 + modelBudget,
                 backend: attempt.device,
                 modelId: attempt.modelId,
+                completedSides: 0,
+                totalSides,
                 message: `Depth Anything V2 ready on ${attempt.device.toUpperCase()}`,
               });
             }
@@ -326,97 +366,169 @@ export class DepthEstimatorService {
     title: string,
     onProgress?: (progress: DepthProgress) => void,
   ): Promise<DioramaAsset> {
-    const buffer = await this.loadImageBuffer(source);
+    return this.estimateMultiSideDepth([{ side: 'back', source, title }], title, onProgress);
+  }
 
-    const pipelineState = await this.ensurePipeline(onProgress);
+  /**
+   * Generates normalized, edge-clamped 3D depth relief maps for one or more shadowbox sides
+   * (Back, Left, Right, Floor, Ceiling) using a shared cached Depth Anything V2 pipeline.
+   */
+  public async estimateMultiSideDepth(
+    inputs: SideImageInput[],
+    title: string,
+    onProgress?: (progress: DepthProgress) => void,
+  ): Promise<DioramaAsset> {
+    if (inputs.length === 0) {
+      throw new Error('Please assign at least one photograph to a diorama side.');
+    }
 
-    onProgress?.({
-      stage: 'inferring',
-      progress: 86,
-      backend: pipelineState.backend,
-      modelId: pipelineState.modelId,
-      message: `Estimating monocular depth via ${pipelineState.backend.toUpperCase()}…`,
-    });
+    const totalSides = inputs.length;
+    const pipelineState = await this.ensurePipeline(onProgress, totalSides);
+    const sides: Partial<Record<DioramaSide, DioramaSideAsset>> = {};
+    const baseProgress = totalSides > 1 ? 66 : 82;
+    const span = 98 - baseProgress;
 
-    const rawResult = await pipelineState.fn(buffer.dataUrl);
-    const extracted = extractDepthTensorData(rawResult);
+    for (let i = 0; i < inputs.length; i++) {
+      const item = inputs[i];
+      const sideLabel = SIDE_METADATA[item.side].label;
+      const sidePrefix = totalSides > 1 ? `Side ${i + 1} of ${totalSides} (${sideLabel}): ` : '';
 
-    onProgress?.({
-      stage: 'processing',
-      progress: 94,
-      backend: pipelineState.backend,
-      modelId: pipelineState.modelId,
-      message: 'Sculpting edge-clamped shadowbox relief…',
-    });
+      const buffer = await this.loadImageBuffer(item.source);
 
-    const depthMapUrl = buildDioramaDepthMapUrl(
-      extracted.data,
-      extracted.width,
-      extracted.height,
-    );
+      onProgress?.({
+        stage: 'inferring',
+        progress: Math.round(baseProgress + (i / totalSides) * span),
+        backend: pipelineState.backend,
+        modelId: pipelineState.modelId,
+        currentSide: item.side,
+        completedSides: i,
+        totalSides,
+        message: `${sidePrefix}Estimating depth via ${pipelineState.backend.toUpperCase()}…`,
+      });
 
-    const asset: DioramaAsset = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      title,
-      imageUrl: buffer.dataUrl,
-      depthMapUrl,
-      width: buffer.width,
-      height: buffer.height,
-      aspectRatio: buffer.width / buffer.height,
-      backend: pipelineState.backend,
-      modelId: pipelineState.modelId,
-    };
+      const rawResult = await pipelineState.fn(buffer.dataUrl);
+      const extracted = extractDepthTensorData(rawResult);
+
+      onProgress?.({
+        stage: 'processing',
+        progress: Math.round(baseProgress + ((i + 0.72) / totalSides) * span),
+        backend: pipelineState.backend,
+        modelId: pipelineState.modelId,
+        currentSide: item.side,
+        completedSides: i,
+        totalSides,
+        message: `${sidePrefix}Sculpting edge-clamped shadowbox relief…`,
+      });
+
+      const depthMapUrl = buildDioramaDepthMapUrl(
+        extracted.data,
+        extracted.width,
+        extracted.height,
+      );
+
+      sides[item.side] = {
+        side: item.side,
+        title: item.title,
+        imageUrl: buffer.dataUrl,
+        depthMapUrl,
+        width: buffer.width,
+        height: buffer.height,
+        aspectRatio: buffer.width / buffer.height,
+        backend: pipelineState.backend,
+        modelId: pipelineState.modelId,
+      };
+    }
+
+    const asset = buildCombinedAsset(title, sides);
 
     onProgress?.({
       stage: 'ready',
       progress: 100,
       backend: pipelineState.backend,
       modelId: pipelineState.modelId,
-      message: 'Diorama ready',
+      completedSides: totalSides,
+      totalSides,
+      message: totalSides > 1 ? `Multi-side diorama ready (${totalSides} sides)` : 'Diorama ready',
     });
 
     return asset;
   }
 
   /**
-   * Builds a diorama using the local heuristic depth estimator if the user is offline
-   * before model weights have been cached.
+   * Builds a single-side diorama using the local heuristic depth estimator if offline.
    */
   public async estimateHeuristicFallback(
     source: File | string,
     title: string,
     onProgress?: (progress: DepthProgress) => void,
   ): Promise<DioramaAsset> {
-    const buffer = await this.loadImageBuffer(source);
-    onProgress?.({
-      stage: 'processing',
-      progress: 75,
-      backend: 'heuristic',
-      modelId: 'offline-perceptual-fallback',
-      message: 'Generating offline perceptual relief preview…',
-    });
+    return this.estimateMultiSideHeuristicFallback(
+      [{ side: 'back', source, title }],
+      title,
+      onProgress,
+    );
+  }
 
-    const depth = generateHeuristicDepthMap(buffer.rgba, buffer.width, buffer.height);
-    const depthMapUrl = depthArrayToDataUrl(depth, buffer.width, buffer.height);
+  /**
+   * Builds a multi-side diorama using the offline perceptual depth fallback.
+   */
+  public async estimateMultiSideHeuristicFallback(
+    inputs: SideImageInput[],
+    title: string,
+    onProgress?: (progress: DepthProgress) => void,
+  ): Promise<DioramaAsset> {
+    if (inputs.length === 0) {
+      throw new Error('Please assign at least one photograph to a diorama side.');
+    }
 
     const backend: InferenceBackend = 'heuristic';
-    const asset: DioramaAsset = {
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      title,
-      imageUrl: buffer.dataUrl,
-      depthMapUrl,
-      width: buffer.width,
-      height: buffer.height,
-      aspectRatio: buffer.width / buffer.height,
-      backend,
-      modelId: 'offline-perceptual-fallback',
-    };
+    const sides: Partial<Record<DioramaSide, DioramaSideAsset>> = {};
+    const totalSides = inputs.length;
+
+    for (let i = 0; i < inputs.length; i++) {
+      const item = inputs[i];
+      const buffer = await this.loadImageBuffer(item.source);
+      const sideLabel = SIDE_METADATA[item.side].label;
+
+      onProgress?.({
+        stage: 'processing',
+        progress: Math.round(25 + ((i + 0.6) / totalSides) * 70),
+        backend,
+        modelId: 'offline-perceptual-fallback',
+        currentSide: item.side,
+        completedSides: i,
+        totalSides,
+        message:
+          totalSides > 1
+            ? `Generating offline relief · Side ${i + 1}/${totalSides} (${sideLabel})…`
+            : 'Generating offline perceptual relief preview…',
+      });
+
+      const depth = generateHeuristicDepthMap(buffer.rgba, buffer.width, buffer.height);
+      const depthMapUrl = depthArrayToDataUrl(depth, buffer.width, buffer.height);
+
+      sides[item.side] = {
+        side: item.side,
+        title: item.title,
+        imageUrl: buffer.dataUrl,
+        depthMapUrl,
+        width: buffer.width,
+        height: buffer.height,
+        aspectRatio: buffer.width / buffer.height,
+        backend,
+        modelId: 'offline-perceptual-fallback',
+      };
+    }
+
+    const asset = buildCombinedAsset(title, sides);
 
     onProgress?.({
       stage: 'ready',
       progress: 100,
       backend,
       modelId: asset.modelId,
+      completedSides: totalSides,
+      totalSides,
       message: 'Offline preview ready',
     });
 

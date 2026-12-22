@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { FrameStyleConfig, FrameStyleId } from '../types/diorama';
+import type { DioramaSide, FrameStyleConfig, FrameStyleId } from '../types/diorama';
 
 export const FRAME_STYLES: Record<FrameStyleId, FrameStyleConfig> = {
   walnut: {
@@ -68,11 +68,22 @@ export interface BoxDimensions {
   photoHeight: number;
   frameThickness: number;
   boxDepth: number;
+  interiorDepth: number;
   outerWidth: number;
   outerHeight: number;
   glassZ: number;
   photoBaseZ: number;
   backWallZ: number;
+  wallCenterZ: number;
+}
+
+export interface SidePanelTransform {
+  width: number;
+  height: number;
+  position: [number, number, number];
+  rotation: [number, number, number];
+  displacementFactor: number;
+  curvatureFactor: number;
 }
 
 export interface CameraConstraints {
@@ -94,6 +105,54 @@ export const CAMERA_CONSTRAINTS: CameraConstraints = {
   maxDistance: 8.2,
   defaultDistance: 5.85,
 };
+
+export const MULTI_SIDE_CAMERA_CONSTRAINTS: CameraConstraints = {
+  minAzimuthAngle: -0.78, // ~ -45 deg to peer into right wall
+  maxAzimuthAngle: 0.78, // ~ +45 deg to peer into left wall
+  minPolarAngle: Math.PI / 2 - 0.54, // ~ 59 deg to view floor
+  maxPolarAngle: Math.PI / 2 + 0.5, // ~ 118 deg to view ceiling
+  minDistance: 3.1,
+  maxDistance: 8.8,
+  defaultDistance: 6.1,
+};
+
+export function getCameraConstraints(isMultiSide: boolean): CameraConstraints {
+  return isMultiSide ? MULTI_SIDE_CAMERA_CONSTRAINTS : CAMERA_CONSTRAINTS;
+}
+
+/**
+ * Returns a camera position aimed comfortably at the specified diorama interior wall
+ * while staying safely in front of the museum display glass.
+ */
+export function getSideFocusPose(
+  side: DioramaSide,
+  distance = MULTI_SIDE_CAMERA_CONSTRAINTS.defaultDistance,
+): { x: number; y: number; z: number } {
+  const azimuthBySide: Record<DioramaSide, number> = {
+    back: 0,
+    left: 0.58, // stand right of center to gaze into the left interior wall
+    right: -0.58, // stand left of center to gaze into the right interior wall
+    floor: 0,
+    ceiling: 0,
+  };
+  const elevationBySide: Record<DioramaSide, number> = {
+    back: 0.01,
+    left: 0.04,
+    right: 0.04,
+    floor: 0.44, // stand higher to gaze down at the floor panel
+    ceiling: -0.4, // stand lower to gaze up at the ceiling panel
+  };
+
+  const azimuth = azimuthBySide[side];
+  const elevation = elevationBySide[side];
+  const horiz = distance * Math.cos(elevation);
+
+  return {
+    x: Math.sin(azimuth) * horiz,
+    y: Math.sin(elevation) * distance,
+    z: Math.cos(azimuth) * horiz,
+  };
+}
 
 /**
  * Converts a color temperature in Kelvin (2200K–7500K) to a hex color string
@@ -127,13 +186,18 @@ export function kelvinToHex(kelvin: number): string {
 
 /**
  * Computes physical 3D shadowbox display case proportions for any photo aspect ratio.
+ * Deepens the display cabinet when multi-side walls (left/right/floor/ceiling) are present.
  */
 export function computeBoxDimensions(
   aspectRatio: number,
   maxWidth = 3.8,
   maxHeight = 2.85,
+  multiSide = false,
 ): BoxDimensions {
-  const safeRatio = Number.isFinite(aspectRatio) && aspectRatio > 0 ? Math.max(0.45, Math.min(2.4, aspectRatio)) : 4 / 3;
+  const safeRatio =
+    Number.isFinite(aspectRatio) && aspectRatio > 0
+      ? Math.max(0.45, Math.min(2.4, aspectRatio))
+      : 4 / 3;
 
   let photoWidth = maxWidth;
   let photoHeight = photoWidth / safeRatio;
@@ -144,24 +208,89 @@ export function computeBoxDimensions(
   }
 
   const frameThickness = 0.22;
-  const boxDepth = 1.12;
+  const boxDepth = multiSide ? 1.88 : 1.12;
   const outerWidth = photoWidth + frameThickness * 2;
   const outerHeight = photoHeight + frameThickness * 2;
   const glassZ = boxDepth * 0.44;
-  const photoBaseZ = -boxDepth * 0.34;
+  const photoBaseZ = multiSide ? -boxDepth * 0.42 : -boxDepth * 0.34;
   const backWallZ = -boxDepth * 0.48;
+  const interiorDepth = Math.max(0.6, glassZ - photoBaseZ - 0.06);
+  const wallCenterZ = (photoBaseZ + glassZ - 0.06) / 2;
 
   return {
     photoWidth,
     photoHeight,
     frameThickness,
     boxDepth,
+    interiorDepth,
     outerWidth,
     outerHeight,
     glassZ,
     photoBaseZ,
     backWallZ,
+    wallCenterZ,
   };
+}
+
+/**
+ * Computes 3D transform and panel sizing for each interior diorama side so displaced
+ * relief meshes sit flush against the museum box walls and face inward toward the viewer.
+ */
+export function computeSidePanelTransform(
+  side: DioramaSide,
+  dims: BoxDimensions,
+  hasAdjacentWalls = false,
+): SidePanelTransform {
+  const wallInset = 0.048;
+
+  switch (side) {
+    case 'left':
+      return {
+        width: dims.interiorDepth,
+        height: dims.photoHeight - wallInset * 1.4,
+        position: [-(dims.photoWidth / 2 - wallInset), 0, dims.wallCenterZ],
+        rotation: [0, Math.PI / 2, 0],
+        displacementFactor: 0.52,
+        curvatureFactor: 0,
+      };
+    case 'right':
+      return {
+        width: dims.interiorDepth,
+        height: dims.photoHeight - wallInset * 1.4,
+        position: [dims.photoWidth / 2 - wallInset, 0, dims.wallCenterZ],
+        rotation: [0, -Math.PI / 2, 0],
+        displacementFactor: 0.52,
+        curvatureFactor: 0,
+      };
+    case 'floor':
+      return {
+        width: dims.photoWidth - wallInset * 1.4,
+        height: dims.interiorDepth,
+        position: [0, -(dims.photoHeight / 2 - wallInset), dims.wallCenterZ],
+        rotation: [-Math.PI / 2, 0, 0],
+        displacementFactor: 0.48,
+        curvatureFactor: 0,
+      };
+    case 'ceiling':
+      return {
+        width: dims.photoWidth - wallInset * 1.4,
+        height: dims.interiorDepth,
+        position: [0, dims.photoHeight / 2 - wallInset, dims.wallCenterZ],
+        rotation: [Math.PI / 2, 0, 0],
+        displacementFactor: 0.48,
+        curvatureFactor: 0,
+      };
+    case 'back':
+    default:
+      return {
+        width: dims.photoWidth,
+        height: dims.photoHeight,
+        position: [0, 0, dims.photoBaseZ],
+        rotation: [0, 0, 0],
+        displacementFactor: 1,
+        curvatureFactor: hasAdjacentWalls ? 0.35 : 1,
+      };
+  }
 }
 
 /**

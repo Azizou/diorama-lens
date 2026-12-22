@@ -218,8 +218,57 @@ describe('depthEstimator service', () => {
         progress.push(p),
       );
       expect(asset.backend).toBe('heuristic');
+      expect(asset.sides.back).toBeDefined();
       expect(asset.depthMapUrl).toMatch(/^data:image\/png;base64,/);
       expect(progress[progress.length - 1].stage).toBe('ready');
+    });
+
+    it('processes multi-side batch inputs and multi-side offline fallback with per-side progress', async () => {
+      const mockInfer = vi.fn().mockResolvedValue({
+        predicted_depth: { data: new Float32Array(48).map((_, i) => i), dims: [6, 8] },
+      });
+      const pipelineLoader = vi.fn(async () => mockInfer);
+
+      const service = new DepthEstimatorService({
+        detectBackend: async () => 'wasm',
+        pipelineLoader,
+        loadImageBuffer: mockLoadedBuffer,
+      });
+
+      await expect(service.estimateMultiSideDepth([], 'Empty')).rejects.toThrow(
+        /assign at least one photograph/,
+      );
+      await expect(service.estimateMultiSideHeuristicFallback([], 'Empty')).rejects.toThrow(
+        /assign at least one photograph/,
+      );
+
+      const updates: DepthProgress[] = [];
+      const multiAsset = await service.estimateMultiSideDepth(
+        [
+          { side: 'back', source: 'back.jpg', title: 'Back View' },
+          { side: 'left', source: 'left.jpg', title: 'Left Wall' },
+          { side: 'floor', source: 'floor.jpg', title: 'Floor View' },
+        ],
+        'Courtyard Exhibit',
+        (p) => updates.push(p),
+      );
+
+      expect(pipelineLoader).toHaveBeenCalledTimes(1);
+      expect(mockInfer).toHaveBeenCalledTimes(3);
+      expect(Object.keys(multiAsset.sides)).toEqual(['back', 'left', 'floor']);
+      expect(updates.some((u) => u.currentSide === 'left' && u.totalSides === 3)).toBe(true);
+      expect(updates[updates.length - 1].message).toContain('3 sides');
+
+      const offlineMulti = await service.estimateMultiSideHeuristicFallback(
+        [
+          { side: 'left', source: 'left.jpg', title: 'Left Only' },
+          { side: 'right', source: 'right.jpg', title: 'Right Only' },
+        ],
+        'Side Corridor',
+      );
+      expect(offlineMulti.backend).toBe('heuristic');
+      expect(Object.keys(offlineMulti.sides)).toEqual(['left', 'right']);
+      expect(offlineMulti.imageUrl).toMatch(/^data:image\/jpeg;base64,/);
     });
   });
 

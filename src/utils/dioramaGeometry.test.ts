@@ -4,11 +4,15 @@ import {
   clampViewingAngles,
   computeBoxDimensions,
   computeParallaxLoopPose,
+  computeSidePanelTransform,
   createCurvedDioramaGeometry,
   createFrameSurfaceTexture,
   FRAME_STYLE_LIST,
   FRAME_STYLES,
+  getCameraConstraints,
+  getSideFocusPose,
   kelvinToHex,
+  MULTI_SIDE_CAMERA_CONSTRAINTS,
 } from './dioramaGeometry';
 
 describe('dioramaGeometry utilities', () => {
@@ -38,7 +42,7 @@ describe('dioramaGeometry utilities', () => {
     });
   });
 
-  describe('computeBoxDimensions', () => {
+  describe('computeBoxDimensions & multi-side panel transforms', () => {
     it('fits landscape, portrait, square, and invalid aspect ratios safely', () => {
       const landscape = computeBoxDimensions(16 / 9);
       expect(landscape.photoWidth).toBeCloseTo(3.8, 3);
@@ -52,6 +56,45 @@ describe('dioramaGeometry utilities', () => {
 
       const fallback = computeBoxDimensions(Number.NaN);
       expect(fallback.photoWidth / fallback.photoHeight).toBeCloseTo(4 / 3, 2);
+
+      const deepBox = computeBoxDimensions(4 / 3, 3.8, 2.85, true);
+      expect(deepBox.boxDepth).toBeGreaterThan(landscape.boxDepth);
+      expect(deepBox.interiorDepth).toBeGreaterThan(1.2);
+    });
+
+    it('computes inward-facing transforms for all five diorama sides', () => {
+      const dims = computeBoxDimensions(4 / 3, 3.8, 2.85, true);
+      const backSingle = computeSidePanelTransform('back', dims, false);
+      const backMulti = computeSidePanelTransform('back', dims, true);
+      const left = computeSidePanelTransform('left', dims, true);
+      const right = computeSidePanelTransform('right', dims, true);
+      const floor = computeSidePanelTransform('floor', dims, true);
+      const ceiling = computeSidePanelTransform('ceiling', dims, true);
+
+      expect(backSingle.curvatureFactor).toBe(1);
+      expect(backMulti.curvatureFactor).toBeLessThan(1);
+      expect(left.position[0]).toBeLessThan(0);
+      expect(left.rotation[1]).toBeCloseTo(Math.PI / 2, 5);
+      expect(right.position[0]).toBeGreaterThan(0);
+      expect(right.rotation[1]).toBeCloseTo(-Math.PI / 2, 5);
+      expect(floor.position[1]).toBeLessThan(0);
+      expect(floor.rotation[0]).toBeCloseTo(-Math.PI / 2, 5);
+      expect(ceiling.position[1]).toBeGreaterThan(0);
+      expect(ceiling.rotation[0]).toBeCloseTo(Math.PI / 2, 5);
+    });
+
+    it('provides expanded camera constraints and per-side focus poses for multi-side boxes', () => {
+      expect(getCameraConstraints(false)).toEqual(CAMERA_CONSTRAINTS);
+      expect(getCameraConstraints(true)).toEqual(MULTI_SIDE_CAMERA_CONSTRAINTS);
+      expect(MULTI_SIDE_CAMERA_CONSTRAINTS.maxAzimuthAngle).toBeGreaterThan(
+        CAMERA_CONSTRAINTS.maxAzimuthAngle,
+      );
+
+      expect(getSideFocusPose('left').x).toBeGreaterThan(1);
+      expect(getSideFocusPose('right').x).toBeLessThan(-1);
+      expect(getSideFocusPose('floor').y).toBeGreaterThan(1);
+      expect(getSideFocusPose('ceiling').y).toBeLessThan(-1);
+      expect(Math.abs(getSideFocusPose('back').x)).toBeCloseTo(0, 5);
     });
   });
 

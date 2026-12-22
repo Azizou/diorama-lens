@@ -1,10 +1,10 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { ControlDrawer } from './components/ControlDrawer';
-import { DioramaScene } from './components/DioramaScene';
+import { DioramaScene, type FocusSideRequest } from './components/DioramaScene';
 import { InferenceOverlay } from './components/InferenceOverlay';
 import { TopBar } from './components/TopBar';
 import { UploadStage } from './components/UploadStage';
-import { getSamplePhotos } from './data/samples';
+import { getMultiSideSamplePreset, getSamplePhotos } from './data/samples';
 import { useDeviceOrientation } from './hooks/useDeviceOrientation';
 import { usePwaInstall } from './hooks/usePwaInstall';
 import {
@@ -14,9 +14,13 @@ import {
 import {
   DEFAULT_DIORAMA_SETTINGS,
   type DepthProgress,
+  DIORAMA_SIDES,
   type DioramaAsset,
   type DioramaSettings,
+  type DioramaSide,
+  type MultiSideSamplePreset,
   type SamplePhoto,
+  type SideImageInput,
 } from './types/diorama';
 import { exportCanvasSnapshot, recordParallaxVideo } from './utils/exportMedia';
 
@@ -25,17 +29,19 @@ export interface AppProps {
 }
 
 interface PendingJob {
-  source: File | string;
+  inputs: SideImageInput[];
   title: string;
   previewUrl?: string;
 }
 
 export function App({ estimator = depthEstimatorService }: AppProps) {
   const samples = useMemo(() => getSamplePhotos(), []);
+  const multiSidePreset = useMemo(() => getMultiSideSamplePreset(), []);
   const [asset, setAsset] = useState<DioramaAsset | null>(null);
   const [settings, setSettings] = useState<DioramaSettings>(DEFAULT_DIORAMA_SETTINGS);
   const [drawerOpen, setDrawerOpen] = useState(true);
   const [resetSignal, setResetSignal] = useState(0);
+  const [focusSideRequest, setFocusSideRequest] = useState<FocusSideRequest | null>(null);
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const [isRecordingVideo, setIsRecordingVideo] = useState(false);
   const [videoProgress, setVideoProgress] = useState(0);
@@ -56,6 +62,12 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
   const gyro = useDeviceOrientation();
   const pwa = usePwaInstall();
 
+  const populatedSides = useMemo<DioramaSide[]>(() => {
+    if (!asset) return [];
+    const active = DIORAMA_SIDES.filter((side) => Boolean(asset.sides?.[side]));
+    return active.length > 0 ? active : ['back'];
+  }, [asset]);
+
   const showToast = useCallback((message: string) => {
     setStatusToast(message);
     if (toastTimerRef.current !== null) {
@@ -74,22 +86,32 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
     setPreviewImageUrl(undefined);
   }, []);
 
-  const runEstimation = useCallback(
-    async (source: File | string, title: string, previewUrl?: string) => {
-      pendingJobRef.current = { source, title, previewUrl };
+  const runEstimationJob = useCallback(
+    async (inputs: SideImageInput[], title: string, previewUrl?: string) => {
+      pendingJobRef.current = { inputs, title, previewUrl };
       setPreviewImageUrl(previewUrl);
       setProgress({
         stage: 'loading-model',
         progress: 4,
+        totalSides: inputs.length,
+        completedSides: 0,
+        currentSide: inputs[0]?.side,
         message: 'Initializing Depth Anything V2 pipeline…',
       });
 
       try {
-        const result = await estimator.estimateDepth(source, title, (update) => {
-          setProgress(update);
-        });
+        const result =
+          inputs.length === 1 && inputs[0].side === 'back' && !estimator.estimateMultiSideDepth
+            ? await estimator.estimateDepth(inputs[0].source, title, (update) => {
+                setProgress(update);
+              })
+            : await estimator.estimateMultiSideDepth(inputs, title, (update) => {
+                setProgress(update);
+              });
+
         setAsset(result);
         setSettings((prev) => ({ ...prev, showDepthMap: false }));
+        setFocusSideRequest(null);
         setResetSignal((n) => n + 1);
         setProgress({ stage: 'idle', progress: 100, message: '' });
         clearPreviewUrl();
@@ -114,34 +136,72 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
         previewObjectUrlRef.current = previewUrl;
       }
       const cleanTitle = file.name.replace(/\.[^.]+$/, '') || 'Uploaded Photograph';
-      void runEstimation(file, cleanTitle, previewUrl);
+      void runEstimationJob([{ side: 'back', source: file, title: cleanTitle, previewUrl }], cleanTitle, previewUrl);
     },
-    [clearPreviewUrl, runEstimation],
+    [clearPreviewUrl, runEstimationJob],
+  );
+
+  const handleMultiSideGenerate = useCallback(
+    (inputs: SideImageInput[], title: string) => {
+      clearPreviewUrl();
+      const primaryPreview =
+        inputs.find((item) => item.side === 'back')?.previewUrl ?? inputs[0]?.previewUrl;
+      void runEstimationJob(inputs, title, primaryPreview);
+    },
+    [clearPreviewUrl, runEstimationJob],
   );
 
   const handleSampleSelected = useCallback(
     (sample: SamplePhoto) => {
       clearPreviewUrl();
-      void runEstimation(sample.url, sample.title, sample.url);
+      void runEstimationJob(
+        [{ side: 'back', source: sample.url, title: sample.title, previewUrl: sample.url }],
+        sample.title,
+        sample.url,
+      );
     },
-    [clearPreviewUrl, runEstimation],
+    [clearPreviewUrl, runEstimationJob],
+  );
+
+  const handleMultiSidePresetSelected = useCallback(
+    (preset: MultiSideSamplePreset) => {
+      clearPreviewUrl();
+      const inputs: SideImageInput[] = preset.sides.map((entry) => ({
+        side: entry.side,
+        source: entry.url,
+        title: entry.title,
+        previewUrl: entry.url,
+      }));
+      const primaryPreview = inputs.find((s) => s.side === 'back')?.previewUrl ?? inputs[0]?.previewUrl;
+      void runEstimationJob(inputs, preset.title, primaryPreview);
+    },
+    [clearPreviewUrl, runEstimationJob],
   );
 
   const handleRetry = useCallback(() => {
     const job = pendingJobRef.current;
     if (job) {
-      void runEstimation(job.source, job.title, job.previewUrl);
+      void runEstimationJob(job.inputs, job.title, job.previewUrl);
     }
-  }, [runEstimation]);
+  }, [runEstimationJob]);
 
   const handleUseHeuristicFallback = useCallback(async () => {
     const job = pendingJobRef.current;
     if (!job) return;
     try {
-      const result = await estimator.estimateHeuristicFallback(job.source, job.title, (update) => {
-        setProgress(update);
-      });
+      const result =
+        job.inputs.length === 1 &&
+        job.inputs[0].side === 'back' &&
+        !estimator.estimateMultiSideHeuristicFallback
+          ? await estimator.estimateHeuristicFallback(job.inputs[0].source, job.title, (update) => {
+              setProgress(update);
+            })
+          : await estimator.estimateMultiSideHeuristicFallback(job.inputs, job.title, (update) => {
+              setProgress(update);
+            });
+
       setAsset(result);
+      setFocusSideRequest(null);
       setResetSignal((n) => n + 1);
       setProgress({ stage: 'idle', progress: 100, message: '' });
       clearPreviewUrl();
@@ -169,6 +229,11 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
     setSettings(DEFAULT_DIORAMA_SETTINGS);
     showToast('Restored default museum lighting and relief');
   }, [showToast]);
+
+  const handleFocusSide = useCallback((side: DioramaSide) => {
+    setSettings((prev) => (prev.autoParallax ? { ...prev, autoParallax: false } : prev));
+    setFocusSideRequest((prev) => ({ side, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
 
   const handleToggleGyro = useCallback(async () => {
     if (gyro.enabled) {
@@ -242,8 +307,11 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
       {!asset ? (
         <UploadStage
           samples={samples}
+          multiSidePreset={multiSidePreset}
           onFileSelected={handleFileSelected}
+          onMultiSideGenerate={handleMultiSideGenerate}
           onSampleSelected={handleSampleSelected}
+          onMultiSidePresetSelected={handleMultiSidePresetSelected}
           canInstallPwa={pwa.canInstall}
           onInstallPwa={() => void pwa.promptInstall()}
         />
@@ -252,11 +320,15 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
           <TopBar
             title={asset.title}
             backend={asset.backend}
+            sideCount={populatedSides.length}
             onNewPhoto={() => {
               gyro.disableGyroscope();
               setAsset(null);
             }}
-            onResetView={() => setResetSignal((n) => n + 1)}
+            onResetView={() => {
+              setFocusSideRequest(null);
+              setResetSignal((n) => n + 1);
+            }}
             gyroSupported={gyro.supported}
             gyroEnabled={gyro.enabled}
             onToggleGyro={() => void handleToggleGyro()}
@@ -270,6 +342,7 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
             gyroEnabled={gyro.enabled}
             gyroTilt={gyro.tilt}
             resetSignal={resetSignal}
+            focusSideRequest={focusSideRequest}
             exportPoseProgressRef={exportPoseProgressRef}
             onCanvasReady={handleCanvasReady}
           />
@@ -285,6 +358,8 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
             settings={settings}
             onUpdateSettings={handleUpdateSettings}
             onResetSettings={handleResetSettings}
+            populatedSides={populatedSides}
+            onFocusSide={handleFocusSide}
             gyroSupported={gyro.supported}
             gyroRequiresPrompt={gyro.requiresPermissionPrompt}
             gyroPermissionState={gyro.permissionState}

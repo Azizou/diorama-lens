@@ -1,4 +1,5 @@
 import {
+  Box,
   Camera,
   ChevronRight,
   Compass,
@@ -11,7 +12,12 @@ import {
   Sun,
 } from 'lucide-react';
 import type { GyroPermissionState } from '../hooks/useDeviceOrientation';
-import type { DioramaSettings, FrameStyleId } from '../types/diorama';
+import {
+  type DioramaSettings,
+  type DioramaSide,
+  type FrameStyleId,
+  SIDE_METADATA,
+} from '../types/diorama';
 import { FRAME_STYLE_LIST } from '../utils/dioramaGeometry';
 
 export interface ControlDrawerProps {
@@ -20,6 +26,8 @@ export interface ControlDrawerProps {
   settings: DioramaSettings;
   onUpdateSettings: (patch: Partial<DioramaSettings>) => void;
   onResetSettings: () => void;
+  populatedSides?: DioramaSide[];
+  onFocusSide?: (side: DioramaSide) => void;
   gyroSupported: boolean;
   gyroRequiresPrompt: boolean;
   gyroPermissionState: GyroPermissionState;
@@ -38,6 +46,8 @@ export function ControlDrawer({
   settings,
   onUpdateSettings,
   onResetSettings,
+  populatedSides = [],
+  onFocusSide,
   gyroSupported,
   gyroRequiresPrompt,
   gyroPermissionState,
@@ -115,6 +125,29 @@ export function ControlDrawer({
 
           {/* Scrollable Body */}
           <div className="museum-scroll flex-1 space-y-5 overflow-y-auto px-4 py-4">
+            {/* Multi-Side Quick Camera Perspectives */}
+            {populatedSides.length > 1 && onFocusSide && (
+              <div className="rounded-xl border border-[#d6c198]/14 bg-[#14120f] p-3">
+                <span className="mb-2 inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.14em] text-[#b4a792] uppercase">
+                  <Box className="h-3.5 w-3.5 text-[#c9a461]" aria-hidden="true" />
+                  Inspect Box Sides ({populatedSides.length})
+                </span>
+                <div className="flex flex-wrap gap-1.5">
+                  {populatedSides.map((side) => (
+                    <button
+                      key={side}
+                      id={`focus-side-${side}-btn`}
+                      type="button"
+                      onClick={() => onFocusSide(side)}
+                      className="cursor-pointer rounded-md border border-[#d6c198]/20 bg-[#1c1915] px-2.5 py-1 text-xs font-medium text-[#e9e1d3] transition hover:border-[#c9a461] hover:text-[#edd29d]"
+                    >
+                      {SIDE_METADATA[side].shortLabel}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Depth Intensity */}
             <div>
               <div className="mb-2 flex items-center justify-between">

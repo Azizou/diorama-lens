@@ -1,5 +1,5 @@
 import { AlertTriangle, Cpu, RefreshCw, Sparkles, X } from 'lucide-react';
-import type { DepthProgress } from '../types/diorama';
+import { type DepthProgress, SIDE_METADATA } from '../types/diorama';
 
 export interface InferenceOverlayProps {
   progress: DepthProgress;
@@ -18,6 +18,8 @@ export function InferenceOverlay({
 }: InferenceOverlayProps) {
   const isError = progress.stage === 'error';
   const clampedPercent = Math.max(0, Math.min(100, Math.round(progress.progress)));
+  const isMultiSide = Boolean(progress.totalSides && progress.totalSides > 1);
+  const activeSideLabel = progress.currentSide ? SIDE_METADATA[progress.currentSide].label : null;
 
   return (
     <div
@@ -85,7 +87,7 @@ export function InferenceOverlay({
           <div>
             <div className="flex items-center justify-between gap-2">
               <h2 className="font-display text-2xl font-semibold text-[#f5efe5]">
-                Sculpting Depth Map
+                {isMultiSide ? 'Sculpting Multi-Side Diorama' : 'Sculpting Depth Map'}
               </h2>
               {progress.backend && (
                 <span className="inline-flex items-center gap-1 rounded-md border border-[#c9a461]/28 bg-[#c9a461]/10 px-2 py-0.5 font-mono text-[11px] font-medium text-[#dfc082] uppercase">
@@ -94,6 +96,12 @@ export function InferenceOverlay({
                 </span>
               )}
             </div>
+
+            {isMultiSide && activeSideLabel && (
+              <p className="mt-1.5 font-mono text-[11px] text-[#d9ba7c]">
+                Active Panel: {activeSideLabel} ({Math.min(progress.totalSides!, (progress.completedSides ?? 0) + 1)}/{progress.totalSides})
+              </p>
+            )}
 
             <p className="mt-2 text-sm text-[#ada393]">{progress.message}</p>
 

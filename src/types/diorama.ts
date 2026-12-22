@@ -2,6 +2,69 @@ export type FrameStyleId = 'walnut' | 'ebony' | 'brass' | 'ash';
 
 export type InferenceBackend = 'webgpu' | 'wasm' | 'heuristic';
 
+export type DioramaSide = 'back' | 'left' | 'right' | 'floor' | 'ceiling';
+
+export const DIORAMA_SIDES: readonly DioramaSide[] = ['back', 'left', 'right', 'floor', 'ceiling'];
+
+export interface SideMetadata {
+  id: DioramaSide;
+  label: string;
+  shortLabel: string;
+  description: string;
+}
+
+export const SIDE_METADATA: Record<DioramaSide, SideMetadata> = {
+  back: {
+    id: 'back',
+    label: 'Back Backdrop',
+    shortLabel: 'Back',
+    description: 'Primary rear panorama wall',
+  },
+  left: {
+    id: 'left',
+    label: 'Left Wall',
+    shortLabel: 'Left',
+    description: 'Left interior perspective wall',
+  },
+  right: {
+    id: 'right',
+    label: 'Right Wall',
+    shortLabel: 'Right',
+    description: 'Right interior perspective wall',
+  },
+  floor: {
+    id: 'floor',
+    label: 'Floor Ground',
+    shortLabel: 'Floor',
+    description: 'Lower foreground terrain base',
+  },
+  ceiling: {
+    id: 'ceiling',
+    label: 'Ceiling Canopy',
+    shortLabel: 'Ceiling',
+    description: 'Upper sky or architectural roof',
+  },
+};
+
+export interface SideImageInput {
+  side: DioramaSide;
+  source: File | string;
+  title: string;
+  previewUrl?: string;
+}
+
+export interface DioramaSideAsset {
+  side: DioramaSide;
+  title: string;
+  imageUrl: string;
+  depthMapUrl: string;
+  width: number;
+  height: number;
+  aspectRatio: number;
+  backend: InferenceBackend;
+  modelId: string;
+}
+
 export type PipelineStage =
   | 'idle'
   | 'loading-model'
@@ -41,6 +104,9 @@ export interface DepthProgress {
   backend?: InferenceBackend;
   modelId?: string;
   errorDetail?: string;
+  currentSide?: DioramaSide;
+  completedSides?: number;
+  totalSides?: number;
 }
 
 export interface DioramaAsset {
@@ -53,6 +119,7 @@ export interface DioramaAsset {
   aspectRatio: number;
   backend: InferenceBackend;
   modelId: string;
+  sides: Partial<Record<DioramaSide, DioramaSideAsset>>;
 }
 
 export interface SamplePhoto {
@@ -61,6 +128,14 @@ export interface SamplePhoto {
   subtitle: string;
   url: string;
   caption: string;
+}
+
+export interface MultiSideSamplePreset {
+  id: string;
+  title: string;
+  subtitle: string;
+  caption: string;
+  sides: Array<{ side: DioramaSide; url: string; title: string }>;
 }
 
 export const DEFAULT_DIORAMA_SETTINGS: DioramaSettings = {

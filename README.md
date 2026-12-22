@@ -6,7 +6,8 @@ Live Demo: **https://azizou.github.io/diorama-lens/**
 
 ## Features
 
-- **In-Browser Monocular Depth Estimation**: Runs `depth-anything/Depth-Anything-V2-Small-hf` (with automatic ONNX mirror fallback) via `@huggingface/transformers`, preferring **WebGPU** with automatic **WASM** fallback and a live model download & inference progress indicator.
+- **Single-Photo & Multi-Side Diorama Builder**: Upload one photograph for instant relief, or upload up to **5 photographs for different interior sides** (**Back Backdrop**, **Left Wall**, **Right Wall**, **Floor Ground**, **Ceiling Canopy**), assign or swap which side each image belongs to, and generate a deep multi-walled 3D museum diorama.
+- **In-Browser Monocular Depth Estimation**: Runs `depth-anything/Depth-Anything-V2-Small-hf` (with automatic ONNX mirror fallback) via `@huggingface/transformers`, preferring **WebGPU** with automatic **WASM** fallback and a live model download & per-side inference progress indicator.
 - **3D Museum Shadowbox Scene**: Constructed with Three.js (`@react-three/fiber` & `@react-three/drei`) featuring:
   - Mitered wooden/brass outer display frames with procedural wood-grain and brushed-metal textures
   - Matte recessed interior cabinet walls and museum nameplate

@@ -7,9 +7,11 @@ import {
   DEFAULT_DIORAMA_SETTINGS,
   type DepthProgress,
   type DioramaAsset,
+  type MultiSideSamplePreset,
   type SamplePhoto,
 } from '../types/diorama';
 import * as exportMedia from '../utils/exportMedia';
+import { assignFilesToSides, reassignEntrySide } from '../utils/sideAssignment';
 import { ControlDrawer } from './ControlDrawer';
 import { InferenceOverlay } from './InferenceOverlay';
 import { TopBar } from './TopBar';
@@ -28,10 +30,7 @@ vi.mock('./DioramaScene', () => ({
     return (
       <div data-testid="mock-diorama-scene">
         <span>{asset.title}</span>
-        <button
-          type="button"
-          onClick={() => onCanvasReady?.(document.createElement('canvas'))}
-        >
+        <button type="button" onClick={() => onCanvasReady?.(document.createElement('canvas'))}>
           Attach Mock Canvas
         </button>
       </div>
@@ -51,8 +50,47 @@ const mockSamples: SamplePhoto[] = [
   },
 ];
 
-describe('UploadStage component', () => {
-  it('handles file selection, drag-and-drop, non-image validation, samples, and PWA install', async () => {
+const mockMultiPreset: MultiSideSamplePreset = {
+  id: 'tri-wall-alcove',
+  title: 'Three-Wall Museum Alcove',
+  subtitle: 'Multi-Side Exhibit',
+  caption: 'Back, Left, and Right panels',
+  sides: [
+    { side: 'back', title: 'Back', url: '/samples/botanical-conservatory.jpg' },
+    { side: 'left', title: 'Left', url: '/samples/lantern-shrine.jpg' },
+    { side: 'right', title: 'Right', url: '/samples/alpine-stag.jpg' },
+  ],
+};
+
+describe('UploadStage component & multi-side helpers', () => {
+  it('assigns and swaps sides cleanly via helper functions', () => {
+    const f1 = new File(['1'], 'back.jpg', { type: 'image/jpeg' });
+    const f2 = new File(['2'], 'left.jpg', { type: 'image/jpeg' });
+    const f3 = new File(['3'], 'right.jpg', { type: 'image/jpeg' });
+
+    const staged = assignFilesToSides({}, [f1, f2]);
+    expect(staged.back?.title).toBe('back');
+    expect(staged.left?.title).toBe('left');
+
+    // Swapping two occupied sides swaps both cleanly
+    const swapped = reassignEntrySide(staged, 'back', 'left');
+    expect(swapped.back?.title).toBe('left');
+    expect(swapped.left?.title).toBe('back');
+
+    // Moving to an unoccupied side removes original slot
+    const moved = reassignEntrySide(swapped, 'left', 'floor');
+    expect(moved.floor?.title).toBe('back');
+    expect(moved.left).toBeUndefined();
+
+    // No-op when fromSide === toSide or empty
+    expect(reassignEntrySide(moved, 'floor', 'floor')).toBe(moved);
+
+    // Replacing an existing preferred side revokes old preview
+    const replaced = assignFilesToSides(moved, [f3], 'back');
+    expect(replaced.back?.title).toBe('right');
+  });
+
+  it('handles single file selection, drag-and-drop, non-image validation, samples, and PWA install', async () => {
     const user = userEvent.setup();
     const onFileSelected = vi.fn();
     const onSampleSelected = vi.fn();
@@ -68,54 +106,128 @@ describe('UploadStage component', () => {
       />,
     );
 
-    // PWA install button
     await user.click(screen.getByRole('button', { name: /Install App/i }));
     expect(onInstallPwa).toHaveBeenCalledTimes(1);
 
-    // Sample plate selection
     await user.click(screen.getByRole('button', { name: /Highland Stag/i }));
     expect(onSampleSelected).toHaveBeenCalledWith(mockSamples[0]);
 
-    // Reject non-image file
     const fileInput = screen.getByTestId('photo-file-input');
     const txtFile = new File(['hello'], 'notes.txt', { type: 'text/plain' });
     fireEvent.change(fileInput, { target: { files: [txtFile] } });
-    expect(screen.getByRole('alert')).toHaveTextContent(/Please select a photograph/i);
+    expect(screen.getByRole('alert')).toHaveTextContent(/Please select photograph files/i);
     expect(onFileSelected).not.toHaveBeenCalled();
 
-    // Accept valid image via file input
     const imgFile = new File(['img'], 'photo.jpg', { type: 'image/jpeg' });
     fireEvent.change(fileInput, { target: { files: [imgFile] } });
     expect(onFileSelected).toHaveBeenCalledWith(imgFile);
 
-    // Also click Choose Photograph and Use Camera buttons
     await user.click(screen.getByRole('button', { name: /Choose Photograph/i }));
     await user.click(screen.getByRole('button', { name: /Use Camera/i }));
 
-    // Drag and drop flow
     const dropzone = screen.getByTestId('upload-dropzone');
     fireEvent.dragOver(dropzone);
     expect(screen.getByText(/Release to frame your photograph/i)).toBeInTheDocument();
     fireEvent.dragLeave(dropzone);
-    expect(screen.getByText(/Drop a photograph here/i)).toBeInTheDocument();
+    expect(screen.getByText(/Drop one or multiple photographs/i)).toBeInTheDocument();
     fireEvent.drop(dropzone, { dataTransfer: { files: [imgFile] } });
     expect(onFileSelected).toHaveBeenCalledTimes(2);
+  });
+
+  it('supports uploading multiple images, assigning/reordering sides, removing, and generating', async () => {
+    const user = userEvent.setup();
+    const onFileSelected = vi.fn();
+    const onMultiSideGenerate = vi.fn();
+    const onMultiSidePresetSelected = vi.fn();
+
+    render(
+      <UploadStage
+        samples={mockSamples}
+        multiSidePreset={mockMultiPreset}
+        onFileSelected={onFileSelected}
+        onMultiSideGenerate={onMultiSideGenerate}
+        onSampleSelected={vi.fn()}
+        onMultiSidePresetSelected={onMultiSidePresetSelected}
+      />,
+    );
+
+    // Switch explicitly between Multi-Side and Single Photo mode
+    await user.click(screen.getByRole('button', { name: /Multi-Side Diorama/i }));
+    expect(screen.getByTestId('multi-side-builder')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /Add Multiple Photos/i }));
+    await user.click(screen.getByRole('button', { name: /Single Photo/i }));
+
+    // Dropping multiple files switches automatically into Multi-Side mode
+    const f1 = new File(['a'], 'rear-view.jpg', { type: 'image/jpeg' });
+    const f2 = new File(['b'], 'side-wall.jpg', { type: 'image/jpeg' });
+    const f3 = new File(['c'], 'ground.jpg', { type: 'image/jpeg' });
+
+    fireEvent.drop(screen.getByTestId('upload-dropzone'), {
+      dataTransfer: { files: [f1, f2] },
+    });
+
+    expect(screen.getByTestId('multi-side-builder')).toBeInTheDocument();
+    expect(screen.getByText('rear-view')).toBeInTheDocument();
+    expect(screen.getByText('side-wall')).toBeInTheDocument();
+
+    // Reassign left wall to right wall using dropdown
+    const leftSelect = screen.getByLabelText(/Assigned side for side-wall/i);
+    fireEvent.change(leftSelect, { target: { value: 'right' } });
+    expect(screen.getByTestId('side-slot-right')).toHaveTextContent('side-wall');
+
+    // Add a photo specifically to the Floor slot
+    await user.click(screen.getByRole('button', { name: /Floor Ground/i }));
+    fireEvent.change(screen.getByTestId('side-photo-file-input'), {
+      target: { files: [f3] },
+    });
+    expect(screen.getByTestId('side-slot-floor')).toHaveTextContent('ground');
+
+    // Type custom exhibit title and generate
+    await user.type(screen.getByLabelText(/Diorama exhibit title/i), 'Alpine Cloister');
+    await user.click(screen.getByRole('button', { name: /Generate Diorama \(3 Sides\)/i }));
+
+    expect(onMultiSideGenerate).toHaveBeenCalledTimes(1);
+    const [inputs, title] = onMultiSideGenerate.mock.calls[0];
+    expect(title).toBe('Alpine Cloister');
+    expect(inputs.map((i: { side: string }) => i.side)).toEqual(['back', 'right', 'floor']);
+
+    // Remove one side and then clear all
+    await user.click(screen.getByRole('button', { name: /Remove Floor Ground photograph/i }));
+    expect(screen.getByRole('button', { name: /Generate Diorama \(2 Sides\)/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /Clear/i }));
+    expect(screen.getByRole('button', { name: /Add Photos to Generate/i })).toBeDisabled();
+
+    // Verify 6 files gracefully cap at 5 shadowbox sides
+    const sixFiles = Array.from(
+      { length: 6 },
+      (_, idx) => new File([String(idx)], `side-${idx}.jpg`, { type: 'image/jpeg' }),
+    );
+    const capped = assignFilesToSides({}, sixFiles);
+    expect(Object.keys(capped)).toHaveLength(5);
+
+    // Try 3-side curated museum preset
+    await user.click(screen.getByRole('button', { name: /Try 3-Side Alcove Demo/i }));
+    expect(onMultiSidePresetSelected).toHaveBeenCalledWith(mockMultiPreset);
   });
 });
 
 describe('InferenceOverlay component', () => {
-  it('renders progress state and error recovery actions', async () => {
+  it('renders single-side and multi-side progress states plus error recovery actions', async () => {
     const user = userEvent.setup();
     const onRetry = vi.fn();
     const onFallback = vi.fn();
     const onCancel = vi.fn();
 
     const loadingProgress: DepthProgress = {
-      stage: 'loading-model',
-      progress: 48,
+      stage: 'inferring',
+      progress: 72,
       backend: 'webgpu',
       modelId: 'depth-anything/Depth-Anything-V2-Small-hf',
-      message: 'Caching model weights (WEBGPU) · 48%',
+      currentSide: 'left',
+      completedSides: 1,
+      totalSides: 3,
+      message: 'Side 2 of 3 (Left Wall): Estimating depth…',
     };
 
     const { rerender } = render(
@@ -128,8 +240,9 @@ describe('InferenceOverlay component', () => {
       />,
     );
 
-    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '48');
-    expect(screen.getByText('webgpu')).toBeInTheDocument();
+    expect(screen.getByText(/Sculpting Multi-Side Diorama/i)).toBeInTheDocument();
+    expect(screen.getByText(/Active Panel: Left Wall \(2\/3\)/i)).toBeInTheDocument();
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '72');
 
     rerender(
       <InferenceOverlay
@@ -157,11 +270,12 @@ describe('InferenceOverlay component', () => {
 });
 
 describe('ControlDrawer & TopBar components', () => {
-  it('collapses, expands, adjusts sliders, selects frame styles, toggles modes, and exports', async () => {
+  it('collapses, expands, inspects multi-side perspectives, adjusts sliders, and exports', async () => {
     const user = userEvent.setup();
     const onToggleOpen = vi.fn();
     const onUpdateSettings = vi.fn();
     const onResetSettings = vi.fn();
+    const onFocusSide = vi.fn();
     const onToggleGyro = vi.fn();
     const onRecalibrateGyro = vi.fn();
     const onExportSnapshot = vi.fn();
@@ -197,6 +311,8 @@ describe('ControlDrawer & TopBar components', () => {
         settings={DEFAULT_DIORAMA_SETTINGS}
         onUpdateSettings={onUpdateSettings}
         onResetSettings={onResetSettings}
+        populatedSides={['back', 'left', 'right']}
+        onFocusSide={onFocusSide}
         gyroSupported={true}
         gyroRequiresPrompt={true}
         gyroPermissionState="prompt"
@@ -209,6 +325,10 @@ describe('ControlDrawer & TopBar components', () => {
         videoProgress={0}
       />,
     );
+
+    // Click multi-side camera focus button
+    await user.click(screen.getByRole('button', { name: 'Left' }));
+    expect(onFocusSide).toHaveBeenCalledWith('left');
 
     fireEvent.change(screen.getByLabelText(/Depth Relief Intensity/i), { target: { value: '0.9' } });
     expect(onUpdateSettings).toHaveBeenCalledWith({ depthIntensity: 0.9 });
@@ -239,7 +359,6 @@ describe('ControlDrawer & TopBar components', () => {
     expect(onExportVideo).toHaveBeenCalledTimes(1);
     expect(onResetSettings).toHaveBeenCalledTimes(1);
 
-    // Non-iOS gyro label state
     rerender(
       <ControlDrawer
         open={true}
@@ -261,7 +380,6 @@ describe('ControlDrawer & TopBar components', () => {
     );
     expect(screen.getByRole('button', { name: /Enable Tilt Parallax/i })).toBeInTheDocument();
 
-    // Active gyro + recording + denied notice state
     rerender(
       <ControlDrawer
         open={true}
@@ -288,7 +406,7 @@ describe('ControlDrawer & TopBar components', () => {
     expect(onRecalibrateGyro).toHaveBeenCalledTimes(1);
   });
 
-  it('renders TopBar badges and triggers actions', async () => {
+  it('renders TopBar badges including multi-side count and triggers actions', async () => {
     const user = userEvent.setup();
     const onNewPhoto = vi.fn();
     const onResetView = vi.fn();
@@ -297,8 +415,9 @@ describe('ControlDrawer & TopBar components', () => {
 
     render(
       <TopBar
-        title="Highland Stag"
+        title="Three-Wall Alcove"
         backend="wasm"
+        sideCount={3}
         onNewPhoto={onNewPhoto}
         onResetView={onResetView}
         gyroSupported={true}
@@ -310,6 +429,7 @@ describe('ControlDrawer & TopBar components', () => {
     );
 
     expect(screen.getByTestId('backend-badge')).toHaveTextContent('WASM');
+    expect(screen.getByTestId('side-count-badge')).toHaveTextContent('3 Sides');
     await user.click(screen.getByRole('button', { name: /New Photo/i }));
     await user.click(screen.getByRole('button', { name: /Reset View/i }));
     await user.click(screen.getByRole('button', { name: /Tilt On/i }));
@@ -334,6 +454,18 @@ describe('App end-to-end orchestration', () => {
     vi.restoreAllMocks();
   });
 
+  const mockSide = {
+    side: 'back' as const,
+    title: 'Highland Stag',
+    imageUrl: 'data:image/jpeg;base64,PHOTO',
+    depthMapUrl: 'data:image/png;base64,DEPTH',
+    width: 1200,
+    height: 900,
+    aspectRatio: 4 / 3,
+    backend: 'webgpu' as const,
+    modelId: 'depth-anything/Depth-Anything-V2-Small-hf',
+  };
+
   const mockAsset: DioramaAsset = {
     id: 'asset-1',
     title: 'Highland Stag',
@@ -344,6 +476,7 @@ describe('App end-to-end orchestration', () => {
     aspectRatio: 4 / 3,
     backend: 'webgpu',
     modelId: 'depth-anything/Depth-Anything-V2-Small-hf',
+    sides: { back: mockSide },
   };
 
   it('transitions from UploadStage to Diorama viewer, adjusts settings, toggles gyro, exports, and returns home', async () => {
@@ -354,7 +487,7 @@ describe('App end-to-end orchestration', () => {
 
     const user = userEvent.setup();
     const estimator = {
-      estimateDepth: vi.fn(async (_src, _title, onProgress) => {
+      estimateMultiSideDepth: vi.fn(async (_inputs, _title, onProgress) => {
         onProgress?.({
           stage: 'inferring',
           progress: 85,
@@ -363,7 +496,7 @@ describe('App end-to-end orchestration', () => {
         });
         return mockAsset;
       }),
-      estimateHeuristicFallback: vi.fn().mockResolvedValue({
+      estimateMultiSideHeuristicFallback: vi.fn().mockResolvedValue({
         ...mockAsset,
         backend: 'heuristic',
       }),
@@ -385,19 +518,16 @@ describe('App end-to-end orchestration', () => {
 
     render(<App estimator={estimator} />);
 
-    // Select a sample museum plate
     await user.click(screen.getByRole('button', { name: /Highland Stag/i }));
 
     await waitFor(() => {
       expect(screen.getByTestId('mock-diorama-scene')).toBeInTheDocument();
     });
 
-    // Attempting snapshot/video before canvas attached shows toast gracefully
     await user.click(screen.getByRole('button', { name: /Export High-Res Snapshot/i }));
     await user.click(screen.getByRole('button', { name: /Export Looping Parallax Video/i }));
     expect(screen.getByText(/3D viewport is still initializing/i)).toBeInTheDocument();
 
-    // Update settings, reset controls, reset view, toggle gyro on and off
     await user.click(screen.getByRole('button', { name: /Museum Brass/i }));
     await user.click(screen.getByRole('button', { name: /Reset controls/i }));
     await user.click(screen.getByRole('button', { name: /Reset View/i }));
@@ -406,7 +536,6 @@ describe('App end-to-end orchestration', () => {
     await user.click(screen.getByRole('button', { name: /Gyroscope Active/i }));
     expect(screen.getByText(/Tilt parallax disabled/i)).toBeInTheDocument();
 
-    // Attach mock WebGL canvas and trigger exports (success + error)
     await user.click(screen.getByRole('button', { name: /Attach Mock Canvas/i }));
     await user.click(screen.getByRole('button', { name: /Export High-Res Snapshot/i }));
     expect(snapSpy).toHaveBeenCalledTimes(1);
@@ -421,7 +550,6 @@ describe('App end-to-end orchestration', () => {
       expect(screen.getByText(/Unsupported codec/i)).toBeInTheDocument();
     });
 
-    // Collapse drawer and navigate back to UploadStage
     await user.click(screen.getByRole('button', { name: /Collapse control drawer/i }));
     expect(screen.getByRole('button', { name: /Curate & Export/i })).toBeInTheDocument();
 
@@ -429,11 +557,52 @@ describe('App end-to-end orchestration', () => {
     expect(screen.getByTestId('upload-dropzone')).toBeInTheDocument();
   });
 
+  it('launches multi-side diorama generation from preset and focuses individual box sides', async () => {
+    const user = userEvent.setup();
+    const multiAsset: DioramaAsset = {
+      ...mockAsset,
+      title: 'Three-Wall Museum Alcove',
+      sides: {
+        back: mockSide,
+        left: { ...mockSide, side: 'left', title: 'Left Wall' },
+        right: { ...mockSide, side: 'right', title: 'Right Wall' },
+      },
+    };
+
+    const estimator = {
+      estimateMultiSideDepth: vi.fn().mockResolvedValue(multiAsset),
+      estimateMultiSideHeuristicFallback: vi.fn().mockResolvedValue(multiAsset),
+    } as unknown as DepthEstimatorService;
+
+    render(<App estimator={estimator} />);
+
+    await user.click(screen.getByRole('button', { name: /Try 3-Side Alcove Demo/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('side-count-badge')).toHaveTextContent('3 Sides');
+    });
+
+    await user.click(screen.getByRole('button', { name: 'Left' }));
+    await user.click(screen.getByRole('button', { name: 'Right' }));
+    await user.click(screen.getByRole('button', { name: /New Photo/i }));
+
+    // Custom multi-file drop -> Generate Diorama end-to-end in App
+    const f1 = new File(['1'], 'back-custom.jpg', { type: 'image/jpeg' });
+    const f2 = new File(['2'], 'left-custom.jpg', { type: 'image/jpeg' });
+    fireEvent.drop(screen.getByTestId('upload-dropzone'), {
+      dataTransfer: { files: [f1, f2] },
+    });
+    await user.click(screen.getByRole('button', { name: /Generate Diorama \(2 Sides\)/i }));
+    await waitFor(() => {
+      expect(estimator.estimateMultiSideDepth).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('supports retry, cancel, and offline perceptual fallback after model error', async () => {
     const user = userEvent.setup();
     const estimator = {
-      estimateDepth: vi.fn().mockRejectedValue(new Error('Offline')),
-      estimateHeuristicFallback: vi
+      estimateMultiSideDepth: vi.fn().mockRejectedValue(new Error('Offline')),
+      estimateMultiSideHeuristicFallback: vi
         .fn()
         .mockRejectedValueOnce(new Error('Fallback failed'))
         .mockResolvedValueOnce({
@@ -453,23 +622,19 @@ describe('App end-to-end orchestration', () => {
       expect(screen.getByText(/Model Download Interrupted/i)).toBeInTheDocument();
     });
 
-    // Retry once
     await user.click(screen.getByRole('button', { name: /Retry AI Depth/i }));
     await waitFor(() => {
-      expect(estimator.estimateDepth).toHaveBeenCalledTimes(2);
+      expect(estimator.estimateMultiSideDepth).toHaveBeenCalledTimes(2);
     });
 
-    // First fallback fails, second succeeds
     await user.click(screen.getByRole('button', { name: /Offline Preview/i }));
     await waitFor(() => {
       expect(screen.getByText(/Fallback failed/i)).toBeInTheDocument();
     });
 
-    // Cancel overlay
     await user.click(screen.getByRole('button', { name: /Cancel processing/i }));
     expect(screen.queryByTestId('inference-overlay')).not.toBeInTheDocument();
 
-    // Trigger again and succeed with offline fallback
     fireEvent.change(fileInput, { target: { files: [imgFile] } });
     await waitFor(() => {
       expect(screen.getByText(/Model Download Interrupted/i)).toBeInTheDocument();
