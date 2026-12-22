@@ -40,7 +40,9 @@ function useLoadedTexture(url: string, isColor: boolean): THREE.Texture | null {
   useEffect(() => {
     let disposed = false;
     const loader = new THREE.TextureLoader();
-    loader.setCrossOrigin('anonymous');
+    if (!url.startsWith('data:') && !url.startsWith('blob:')) {
+      loader.setCrossOrigin('anonymous');
+    }
 
     loader.load(
       url,
@@ -114,6 +116,7 @@ function ShadowboxInterior({
   exportPoseProgressRef,
 }: ShadowboxContentProps) {
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
+  const reliefMaterialRef = useRef<THREE.MeshStandardMaterial | null>(null);
   const autoTimeRef = useRef(0);
   const { camera } = useThree();
 
@@ -124,6 +127,15 @@ function ShadowboxInterior({
   const colorTexture = useLoadedTexture(asset.imageUrl, true);
   const depthTexture = useLoadedTexture(asset.depthMapUrl, false);
   const depthPreviewTexture = useLoadedTexture(asset.depthMapUrl, true);
+  const activeMap = settings.showDepthMap ? depthPreviewTexture : colorTexture;
+
+  useEffect(() => {
+    const material = reliefMaterialRef.current;
+    if (!material) return;
+    material.map = activeMap;
+    material.displacementMap = depthTexture;
+    material.needsUpdate = true;
+  }, [activeMap, depthTexture]);
 
   const frameTexture = useMemo(() => createFrameSurfaceTexture(frameStyle), [frameStyle]);
   const glassGlintTexture = useMemo(() => createGlassGlintTexture(), []);
@@ -332,11 +344,13 @@ function ShadowboxInterior({
           receiveShadow
         >
           <meshStandardMaterial
-            key={`${asset.id}-${settings.showDepthMap ? 'depth' : 'photo'}`}
-            map={settings.showDepthMap ? depthPreviewTexture ?? undefined : colorTexture ?? undefined}
-            displacementMap={depthTexture ?? undefined}
-            displacementScale={settings.depthIntensity}
-            displacementBias={-settings.depthIntensity * 0.14}
+            ref={reliefMaterialRef}
+            key={`${asset.id}-${settings.showDepthMap ? 'depth' : 'photo'}-${activeMap ? 'map' : 'nomap'}-${depthTexture ? 'disp' : 'nodisp'}`}
+            color={activeMap ? '#ffffff' : frameStyle.innerMatColor}
+            map={activeMap ?? null}
+            displacementMap={depthTexture ?? null}
+            displacementScale={depthTexture ? settings.depthIntensity : 0}
+            displacementBias={depthTexture ? -settings.depthIntensity * 0.14 : 0}
             roughness={0.78}
             metalness={0.04}
           />

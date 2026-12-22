@@ -177,4 +177,44 @@ describe('DioramaScene component', () => {
     loadSpy.mockRestore();
     consoleErr.mockRestore();
   });
+
+  it('transitions relief material from placeholder to textured state when async image texture loads', async () => {
+    const consoleErr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const pendingCallbacks: Array<() => void> = [];
+    const loadSpy = vi
+      .spyOn(THREE.TextureLoader.prototype, 'load')
+      .mockImplementation((_url, onLoad) => {
+        const tex = new THREE.Texture();
+        pendingCallbacks.push(() => onLoad?.(tex));
+        return tex;
+      });
+
+    const { container } = render(
+      <DioramaScene
+        asset={{ ...sampleAsset, imageUrl: 'https://example.com/photo.jpg' }}
+        settings={DEFAULT_DIORAMA_SETTINGS}
+        gyroEnabled={false}
+        gyroTilt={{ x: 0, y: 0 }}
+        resetSignal={0}
+        exportPoseProgressRef={{ current: null }}
+      />,
+    );
+
+    const reliefMesh = container.querySelector('[name="diorama-relief-mesh"]');
+    const initialMat = reliefMesh?.querySelector('meshstandardmaterial');
+    expect(initialMat?.getAttribute('color')).toBe('#181512');
+
+    // Resolve all async texture loads (photo + depth + depth preview)
+    const { act } = await import('@testing-library/react');
+    act(() => {
+      for (const cb of pendingCallbacks) {
+        cb();
+      }
+    });
+
+    const loadedMat = reliefMesh?.querySelector('meshstandardmaterial');
+    expect(loadedMat?.getAttribute('color')).toBe('#ffffff');
+    loadSpy.mockRestore();
+    consoleErr.mockRestore();
+  });
 });
