@@ -212,8 +212,8 @@ export function computeBoxDimensions(
   const outerWidth = photoWidth + frameThickness * 2;
   const outerHeight = photoHeight + frameThickness * 2;
   const glassZ = boxDepth * 0.44;
-  const photoBaseZ = multiSide ? -boxDepth * 0.42 : -boxDepth * 0.34;
-  const backWallZ = -boxDepth * 0.48;
+  const photoBaseZ = -boxDepth * 0.34;
+  const backWallZ = -boxDepth * 0.49;
   const interiorDepth = Math.max(0.6, glassZ - photoBaseZ - 0.06);
   const wallCenterZ = (photoBaseZ + glassZ - 0.06) / 2;
 

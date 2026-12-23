@@ -211,7 +211,7 @@ function DioramaPanelMesh({
         map={activeMap ?? null}
         displacementMap={depthTexture ?? null}
         displacementScale={depthTexture ? effectiveDisplacement : 0}
-        displacementBias={depthTexture ? -effectiveDisplacement * 0.14 : 0}
+        displacementBias={0}
         roughness={0.78}
         metalness={0.04}
       />

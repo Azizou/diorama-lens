@@ -61,6 +61,9 @@ describe('dioramaGeometry utilities', () => {
       const deepBox = computeBoxDimensions(4 / 3, 3.8, 2.85, true);
       expect(deepBox.boxDepth).toBeGreaterThan(landscape.boxDepth);
       expect(deepBox.interiorDepth).toBeGreaterThan(1.2);
+      // Max cyclorama recession at curvature=0.45 is 0.45 * 0.35 = 0.1575
+      expect(landscape.photoBaseZ - landscape.backWallZ).toBeGreaterThan(0.16);
+      expect(deepBox.photoBaseZ - deepBox.backWallZ).toBeGreaterThan(0.25);
     });
 
     it('computes inward-facing transforms for all five diorama sides', () => {
