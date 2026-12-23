@@ -349,22 +349,81 @@ export function buildMaskedFocusDepthMapUrl(
   }
 
   const normalized = new Float32Array(total);
+  const valid = new Uint8Array(total);
   const range = maxVal - minVal;
+  let interiorSum = 0;
+  let interiorCount = 0;
 
   for (let i = 0; i < total; i++) {
-    const maskVal = cutout.alphaMask[i];
-    if (maskVal <= 0.001) {
-      normalized[i] = 0;
-      continue;
+    if (cutout.alphaMask[i] >= 0.25) {
+      const rel =
+        Number.isFinite(minVal) && range > 1e-6
+          ? clamp01((sampled[i] - minVal) / range)
+          : 0.5;
+      normalized[i] = rel;
+      valid[i] = 1;
+      interiorSum += rel;
+      interiorCount++;
     }
-    const rel =
-      Number.isFinite(minVal) && range > 1e-6
-        ? clamp01((sampled[i] - minVal) / range)
-        : 0.5;
-    // Slight foreground lift (0.2..1.0) multiplied by smooth contour mask prevents hollow edge drops
-    normalized[i] = (0.2 + rel * 0.8) * maskVal;
   }
 
-  const smoothed = applyBoxBlur(normalized, cropWidth, cropHeight, 2);
+  const fallbackDepth = interiorCount > 0 ? interiorSum / interiorCount : 0.5;
+
+  // Dilate interior edge depth outward across transparent margin pixels so
+  // Three.js displacementMap never creates a steep vertical cliff along the cutout rim.
+  let currentVals = normalized;
+  let currentValid = valid;
+  const dilationPasses = Math.max(4, Math.min(18, Math.ceil(Math.max(cropWidth, cropHeight) * 0.04)));
+
+  for (let pass = 0; pass < dilationPasses; pass++) {
+    const nextVals = new Float32Array(currentVals);
+    const nextValid = new Uint8Array(currentValid);
+    let changed = false;
+
+    for (let y = 0; y < cropHeight; y++) {
+      const row = y * cropWidth;
+      for (let x = 0; x < cropWidth; x++) {
+        const idx = row + x;
+        if (currentValid[idx]) continue;
+
+        let sum = 0;
+        let count = 0;
+        if (x > 0 && currentValid[idx - 1]) {
+          sum += currentVals[idx - 1];
+          count++;
+        }
+        if (x + 1 < cropWidth && currentValid[idx + 1]) {
+          sum += currentVals[idx + 1];
+          count++;
+        }
+        if (y > 0 && currentValid[idx - cropWidth]) {
+          sum += currentVals[idx - cropWidth];
+          count++;
+        }
+        if (y + 1 < cropHeight && currentValid[idx + cropWidth]) {
+          sum += currentVals[idx + cropWidth];
+          count++;
+        }
+
+        if (count > 0) {
+          nextVals[idx] = sum / count;
+          nextValid[idx] = 1;
+          changed = true;
+        }
+      }
+    }
+
+    currentVals = nextVals;
+    currentValid = nextValid;
+    if (!changed) break;
+  }
+
+  for (let i = 0; i < total; i++) {
+    if (!currentValid[i]) {
+      currentVals[i] = fallbackDepth;
+    }
+  }
+
+  const smoothed = applyBoxBlur(currentVals, cropWidth, cropHeight, 2);
   return depthArrayToDataUrl(smoothed, cropWidth, cropHeight);
 }

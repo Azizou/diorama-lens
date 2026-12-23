@@ -168,6 +168,7 @@ export function ContourSelector({
 
         <svg
           ref={svgRef}
+          id="contour-svg-canvas"
           data-testid="contour-svg-canvas"
           viewBox="0 0 100 100"
           preserveAspectRatio="none"

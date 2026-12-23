@@ -266,12 +266,7 @@ function FocusObjectMesh({ assetId, focusObject, dims, settings }: FocusObjectMe
   }
 
   return (
-    <mesh
-      name="diorama-focus-object-mesh"
-      position={transform.position}
-      castShadow
-      receiveShadow
-    >
+    <mesh name="diorama-focus-object-mesh" position={transform.position} receiveShadow>
       <planeGeometry args={[transform.width, transform.height, 128, 128]} />
       <meshStandardMaterial
         ref={materialRef}
@@ -280,9 +275,9 @@ function FocusObjectMesh({ assetId, focusObject, dims, settings }: FocusObjectMe
         alphaMap={settings.showDepthMap ? colorTexture ?? undefined : undefined}
         displacementMap={depthTexture ?? null}
         displacementScale={depthTexture ? effectiveDisplacement : 0}
-        displacementBias={depthTexture ? -effectiveDisplacement * 0.15 : 0}
+        displacementBias={depthTexture ? -effectiveDisplacement * 0.5 : 0}
         transparent
-        alphaTest={0.04}
+        alphaTest={0.08}
         side={THREE.DoubleSide}
         roughness={0.72}
         metalness={0.04}
