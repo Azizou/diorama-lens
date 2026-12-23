@@ -278,4 +278,56 @@ describe('DioramaScene component', () => {
     loadSpy.mockRestore();
     consoleErr.mockRestore();
   });
+
+  it('renders foreground FocusObjectMesh when asset.focusObject is provided', () => {
+    const consoleErr = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const loadSpy = vi
+      .spyOn(THREE.TextureLoader.prototype, 'load')
+      .mockImplementation((_url, onLoad) => {
+        const tex = new THREE.Texture();
+        onLoad?.(tex);
+        return tex;
+      });
+
+    const focusAsset: DioramaAsset = {
+      ...sampleAsset,
+      focusObject: {
+        title: 'Sculpture',
+        imageUrl: 'data:image/png;base64,CUTOUT',
+        depthMapUrl: 'data:image/png;base64,OBJDEPTH',
+        width: 400,
+        height: 500,
+        aspectRatio: 0.8,
+        hasContourMask: true,
+      },
+    };
+
+    const { container, rerender } = render(
+      <DioramaScene
+        asset={focusAsset}
+        settings={DEFAULT_DIORAMA_SETTINGS}
+        gyroEnabled={false}
+        gyroTilt={{ x: 0, y: 0 }}
+        resetSignal={0}
+        exportPoseProgressRef={{ current: null }}
+      />,
+    );
+
+    expect(container.querySelector('[name="diorama-focus-object-mesh"]')).toBeInTheDocument();
+
+    rerender(
+      <DioramaScene
+        asset={focusAsset}
+        settings={{ ...DEFAULT_DIORAMA_SETTINGS, showDepthMap: true }}
+        gyroEnabled={false}
+        gyroTilt={{ x: 0, y: 0 }}
+        resetSignal={0}
+        exportPoseProgressRef={{ current: null }}
+      />,
+    );
+    expect(container.querySelector('[name="diorama-focus-object-mesh"]')).toBeInTheDocument();
+
+    loadSpy.mockRestore();
+    consoleErr.mockRestore();
+  });
 });

@@ -2,12 +2,19 @@ import { env, pipeline } from '@huggingface/transformers';
 import {
   type DepthProgress,
   type DioramaAsset,
+  type DioramaFocusObjectAsset,
   type DioramaSide,
   type DioramaSideAsset,
+  type FocusObjectJobInput,
   type InferenceBackend,
   SIDE_METADATA,
   type SideImageInput,
 } from '../types/diorama';
+import {
+  applyContourCutoutToBuffer,
+  buildMaskedFocusDepthMapUrl,
+  rgbaBufferToPngDataUrl,
+} from '../utils/contourMask';
 import {
   buildDioramaDepthMapUrl,
   depthArrayToDataUrl,
@@ -530,6 +537,213 @@ export class DepthEstimatorService {
       completedSides: totalSides,
       totalSides,
       message: 'Offline preview ready',
+    });
+
+    return asset;
+  }
+
+  /**
+   * Generates a layered museum diorama combining a depth-sculpted background photograph
+   * with a foreground focus object isolated via user contour selection.
+   */
+  public async estimateFocusObjectDiorama(
+    job: FocusObjectJobInput,
+    onProgress?: (progress: DepthProgress) => void,
+  ): Promise<DioramaAsset> {
+    const pipelineState = await this.ensurePipeline(onProgress, 2);
+
+    // 1. Background backdrop depth estimation
+    const bgBuffer = await this.loadImageBuffer(job.backgroundSource);
+    onProgress?.({
+      stage: 'inferring',
+      progress: 68,
+      backend: pipelineState.backend,
+      modelId: pipelineState.modelId,
+      completedSides: 0,
+      totalSides: 2,
+      message: `Layer 1 of 2 (Background): Estimating depth via ${pipelineState.backend.toUpperCase()}…`,
+    });
+
+    const bgRaw = await pipelineState.fn(bgBuffer.dataUrl);
+    const bgExtracted = extractDepthTensorData(bgRaw);
+    const bgDepthUrl = buildDioramaDepthMapUrl(
+      bgExtracted.data,
+      bgExtracted.width,
+      bgExtracted.height,
+    );
+
+    const backSide: DioramaSideAsset = {
+      side: 'back',
+      title: job.backgroundTitle,
+      imageUrl: bgBuffer.dataUrl,
+      depthMapUrl: bgDepthUrl,
+      width: bgBuffer.width,
+      height: bgBuffer.height,
+      aspectRatio: bgBuffer.width / bgBuffer.height,
+      backend: pipelineState.backend,
+      modelId: pipelineState.modelId,
+    };
+
+    // 2. Focus object depth estimation on full context + contour cutout masking
+    const objBuffer = await this.loadImageBuffer(job.objectSource);
+    onProgress?.({
+      stage: 'inferring',
+      progress: 82,
+      backend: pipelineState.backend,
+      modelId: pipelineState.modelId,
+      completedSides: 1,
+      totalSides: 2,
+      message: `Layer 2 of 2 (Focus Object): Estimating 3D relief via ${pipelineState.backend.toUpperCase()}…`,
+    });
+
+    const objRaw = await pipelineState.fn(objBuffer.dataUrl);
+    const objExtracted = extractDepthTensorData(objRaw);
+
+    onProgress?.({
+      stage: 'processing',
+      progress: 93,
+      backend: pipelineState.backend,
+      modelId: pipelineState.modelId,
+      completedSides: 1,
+      totalSides: 2,
+      message: 'Isolating focus contour & stripping background artifacts…',
+    });
+
+    const cutout = applyContourCutoutToBuffer(
+      objBuffer.rgba,
+      objBuffer.width,
+      objBuffer.height,
+      job.contour,
+    );
+    const cutoutImageUrl = rgbaBufferToPngDataUrl(
+      cutout.rgba,
+      cutout.bounds.cropWidth,
+      cutout.bounds.cropHeight,
+    );
+    const cutoutDepthUrl = buildMaskedFocusDepthMapUrl(
+      objExtracted.data,
+      objExtracted.width,
+      objExtracted.height,
+      objBuffer.width,
+      objBuffer.height,
+      cutout,
+    );
+
+    const focusObject: DioramaFocusObjectAsset = {
+      title: job.objectTitle,
+      imageUrl: cutoutImageUrl,
+      depthMapUrl: cutoutDepthUrl,
+      width: cutout.bounds.cropWidth,
+      height: cutout.bounds.cropHeight,
+      aspectRatio: cutout.aspectRatio,
+      hasContourMask: cutout.hasContourMask,
+    };
+
+    const asset: DioramaAsset = {
+      ...buildCombinedAsset(job.title, { back: backSide }),
+      focusObject,
+    };
+
+    onProgress?.({
+      stage: 'ready',
+      progress: 100,
+      backend: pipelineState.backend,
+      modelId: pipelineState.modelId,
+      completedSides: 2,
+      totalSides: 2,
+      message: 'Focus object diorama ready',
+    });
+
+    return asset;
+  }
+
+  /**
+   * Offline perceptual depth fallback for Focus Object mode when Hugging Face cannot be reached.
+   */
+  public async estimateFocusObjectHeuristicFallback(
+    job: FocusObjectJobInput,
+    onProgress?: (progress: DepthProgress) => void,
+  ): Promise<DioramaAsset> {
+    const backend: InferenceBackend = 'heuristic';
+    const bgBuffer = await this.loadImageBuffer(job.backgroundSource);
+    onProgress?.({
+      stage: 'processing',
+      progress: 45,
+      backend,
+      modelId: 'offline-perceptual-fallback',
+      completedSides: 0,
+      totalSides: 2,
+      message: 'Generating offline relief for background…',
+    });
+
+    const bgDepth = generateHeuristicDepthMap(bgBuffer.rgba, bgBuffer.width, bgBuffer.height);
+    const bgDepthUrl = depthArrayToDataUrl(bgDepth, bgBuffer.width, bgBuffer.height);
+
+    const backSide: DioramaSideAsset = {
+      side: 'back',
+      title: job.backgroundTitle,
+      imageUrl: bgBuffer.dataUrl,
+      depthMapUrl: bgDepthUrl,
+      width: bgBuffer.width,
+      height: bgBuffer.height,
+      aspectRatio: bgBuffer.width / bgBuffer.height,
+      backend,
+      modelId: 'offline-perceptual-fallback',
+    };
+
+    const objBuffer = await this.loadImageBuffer(job.objectSource);
+    onProgress?.({
+      stage: 'processing',
+      progress: 82,
+      backend,
+      modelId: 'offline-perceptual-fallback',
+      completedSides: 1,
+      totalSides: 2,
+      message: 'Applying contour cutout to focus object…',
+    });
+
+    const objDepth = generateHeuristicDepthMap(objBuffer.rgba, objBuffer.width, objBuffer.height);
+    const cutout = applyContourCutoutToBuffer(
+      objBuffer.rgba,
+      objBuffer.width,
+      objBuffer.height,
+      job.contour,
+    );
+    const cutoutImageUrl = rgbaBufferToPngDataUrl(
+      cutout.rgba,
+      cutout.bounds.cropWidth,
+      cutout.bounds.cropHeight,
+    );
+    const cutoutDepthUrl = buildMaskedFocusDepthMapUrl(
+      objDepth,
+      objBuffer.width,
+      objBuffer.height,
+      objBuffer.width,
+      objBuffer.height,
+      cutout,
+    );
+
+    const asset: DioramaAsset = {
+      ...buildCombinedAsset(job.title, { back: backSide }),
+      focusObject: {
+        title: job.objectTitle,
+        imageUrl: cutoutImageUrl,
+        depthMapUrl: cutoutDepthUrl,
+        width: cutout.bounds.cropWidth,
+        height: cutout.bounds.cropHeight,
+        aspectRatio: cutout.aspectRatio,
+        hasContourMask: cutout.hasContourMask,
+      },
+    };
+
+    onProgress?.({
+      stage: 'ready',
+      progress: 100,
+      backend,
+      modelId: asset.modelId,
+      completedSides: 2,
+      totalSides: 2,
+      message: 'Offline focus diorama ready',
     });
 
     return asset;

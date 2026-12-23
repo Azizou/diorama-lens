@@ -293,6 +293,59 @@ export function computeSidePanelTransform(
   }
 }
 
+export interface FocusObjectTransform {
+  width: number;
+  height: number;
+  position: [number, number, number];
+  displacementFactor: number;
+}
+
+/**
+ * Computes 3D size and stage placement for a contour-isolated focus object floating
+ * in the foreground plane between the curved backdrop and the front museum glass.
+ */
+export function computeFocusObjectTransform(
+  objectAspectRatio: number,
+  dims: BoxDimensions,
+  options: {
+    scale?: number;
+    offsetX?: number;
+    offsetY?: number;
+    stageDepth?: number;
+  } = {},
+): FocusObjectTransform {
+  const safeAspect =
+    Number.isFinite(objectAspectRatio) && objectAspectRatio > 0
+      ? Math.max(0.35, Math.min(2.8, objectAspectRatio))
+      : 1;
+  const scale = Math.max(0.25, Math.min(1.25, options.scale ?? 0.68));
+  const offsetX = Math.max(-0.85, Math.min(0.85, options.offsetX ?? 0));
+  const offsetY = Math.max(-0.65, Math.min(0.65, options.offsetY ?? -0.08));
+  const stageDepth = Math.max(0.1, Math.min(0.88, options.stageDepth ?? 0.5));
+
+  const maxBoxHeight = dims.photoHeight * 0.84 * scale;
+  const maxBoxWidth = dims.photoWidth * 0.82 * scale;
+
+  let height = maxBoxHeight;
+  let width = height * safeAspect;
+  if (width > maxBoxWidth) {
+    width = maxBoxWidth;
+    height = width / safeAspect;
+  }
+
+  // Place cleanly in the open air between backdrop relief and front glass
+  const minZ = dims.photoBaseZ + 0.34;
+  const maxZ = dims.glassZ - 0.32;
+  const z = minZ + (maxZ - minZ) * stageDepth;
+
+  return {
+    width,
+    height,
+    position: [offsetX * (dims.photoWidth * 0.36), offsetY * (dims.photoHeight * 0.34), z],
+    displacementFactor: 0.42,
+  };
+}
+
 /**
  * Constructs a high-resolution PlaneGeometry with subtle concave cyclorama curvature
  * mimicking the forced-perspective curved backdrop of a natural history museum diorama.

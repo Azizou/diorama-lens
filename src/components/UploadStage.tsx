@@ -5,6 +5,7 @@ import {
   ImagePlus,
   Layers,
   Plus,
+  Scissors,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -15,6 +16,7 @@ import { type ChangeEvent, type DragEvent, useEffect, useRef, useState } from 'r
 import {
   DIORAMA_SIDES,
   type DioramaSide,
+  type FocusObjectJobInput,
   type MultiSideSamplePreset,
   type SamplePhoto,
   SIDE_METADATA,
@@ -25,25 +27,28 @@ import {
   reassignEntrySide,
   type StagedSideEntry,
 } from '../utils/sideAssignment';
+import { FocusObjectBuilder } from './FocusObjectBuilder';
 
 export interface UploadStageProps {
   samples: SamplePhoto[];
   multiSidePreset?: MultiSideSamplePreset;
   onFileSelected: (file: File) => void;
   onMultiSideGenerate?: (inputs: SideImageInput[], title: string) => void;
+  onFocusObjectGenerate?: (job: FocusObjectJobInput) => void;
   onSampleSelected: (sample: SamplePhoto) => void;
   onMultiSidePresetSelected?: (preset: MultiSideSamplePreset) => void;
   canInstallPwa?: boolean;
   onInstallPwa?: () => void;
 }
 
-type UploadMode = 'single' | 'multi';
+type UploadMode = 'single' | 'multi' | 'focus';
 
 export function UploadStage({
   samples,
   multiSidePreset,
   onFileSelected,
   onMultiSideGenerate,
+  onFocusObjectGenerate,
   onSampleSelected,
   onMultiSidePresetSelected,
   canInstallPwa = false,
@@ -239,7 +244,7 @@ export function UploadStage({
         </div>
 
         {/* Mode Switcher */}
-        <div className="mx-auto mt-6 inline-flex rounded-full border border-[#d6c198]/18 bg-[#14120f] p-1">
+        <div className="mx-auto mt-6 inline-flex flex-wrap justify-center rounded-full border border-[#d6c198]/18 bg-[#14120f] p-1">
           <button
             id="mode-single-btn"
             type="button"
@@ -270,19 +275,35 @@ export function UploadStage({
             {assignedEntries.length > 0 && (
               <span
                 className={`ml-0.5 rounded-full px-1.5 py-0.2 font-mono text-[10px] ${
-                  mode === 'multi' ? 'bg-[#12100d]/20 text-[#12100d]' : 'bg-[#c9a461]/20 text-[#dfc082]'
+                  mode === 'multi'
+                    ? 'bg-[#12100d]/20 text-[#12100d]'
+                    : 'bg-[#c9a461]/20 text-[#dfc082]'
                 }`}
               >
                 {assignedEntries.length}
               </span>
             )}
           </button>
+          <button
+            id="mode-focus-btn"
+            type="button"
+            aria-pressed={mode === 'focus'}
+            onClick={() => setMode('focus')}
+            className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-medium transition ${
+              mode === 'focus'
+                ? 'bg-[#c9a461] text-[#12100d] shadow-sm'
+                : 'text-[#afa595] hover:text-[#f2ece1]'
+            }`}
+          >
+            <Scissors className="h-3.5 w-3.5" aria-hidden="true" />
+            Focus Object
+          </button>
         </div>
 
         {/* Upload Workspace */}
         <section
           aria-label="Upload photograph"
-          className={`mx-auto mt-5 w-full ${mode === 'multi' ? 'max-w-4xl' : 'max-w-2xl'}`}
+          className={`mx-auto mt-5 w-full ${mode === 'single' ? 'max-w-2xl' : 'max-w-4xl'}`}
         >
           <div
             id="upload-dropzone"
@@ -296,7 +317,13 @@ export function UploadStage({
                 : 'hover:border-[#d6c198]/30'
             }`}
           >
-            {mode === 'single' ? (
+            {mode === 'focus' ? (
+              <FocusObjectBuilder
+                samples={samples}
+                onGenerate={(job) => onFocusObjectGenerate?.(job)}
+                onValidationError={setValidationError}
+              />
+            ) : mode === 'single' ? (
               <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-[#d6c198]/22 bg-[#110f0d]/70 px-6 py-8 text-center">
                 <div className="flex h-12 w-12 items-center justify-center rounded-full border border-[#c9a461]/25 bg-[#1b1712] text-[#c9a461]">
                   <Upload className="h-5 w-5" aria-hidden="true" />

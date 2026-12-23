@@ -7,6 +7,7 @@ import {
   Film,
   Orbit,
   RotateCcw,
+  Scissors,
   SlidersHorizontal,
   Sparkles,
   Sun,
@@ -28,6 +29,7 @@ export interface ControlDrawerProps {
   onResetSettings: () => void;
   populatedSides?: DioramaSide[];
   onFocusSide?: (side: DioramaSide) => void;
+  hasFocusObject?: boolean;
   gyroSupported: boolean;
   gyroRequiresPrompt: boolean;
   gyroPermissionState: GyroPermissionState;
@@ -48,6 +50,7 @@ export function ControlDrawer({
   onResetSettings,
   populatedSides = [],
   onFocusSide,
+  hasFocusObject = false,
   gyroSupported,
   gyroRequiresPrompt,
   gyroPermissionState,
@@ -144,6 +147,110 @@ export function ControlDrawer({
                       {SIDE_METADATA[side].shortLabel}
                     </button>
                   ))}
+                </div>
+              </div>
+            )}
+
+            {/* Focus Object Foreground Staging */}
+            {hasFocusObject && (
+              <div
+                data-testid="focus-staging-controls"
+                className="space-y-3 rounded-xl border border-[#c9a461]/24 bg-[#15130f] p-3"
+              >
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.14em] text-[#d9bc80] uppercase">
+                  <Scissors className="h-3.5 w-3.5 text-[#c9a461]" aria-hidden="true" />
+                  Focus Object Staging
+                </span>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between text-[11px]">
+                    <label htmlFor="focus-scale-slider" className="text-[#d9d0c1]">
+                      Object Scale
+                    </label>
+                    <span className="font-mono text-[#dfc082]">
+                      {Math.round(settings.focusScale * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    id="focus-scale-slider"
+                    type="range"
+                    min={0.3}
+                    max={1.15}
+                    step={0.02}
+                    value={settings.focusScale}
+                    onChange={(e) => onUpdateSettings({ focusScale: parseFloat(e.target.value) })}
+                    className="museum-slider"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-1 flex items-center justify-between text-[11px]">
+                    <label htmlFor="focus-depth-slider" className="text-[#d9d0c1]">
+                      Forward Pop (Stage Z)
+                    </label>
+                    <span className="font-mono text-[#dfc082]">
+                      {Math.round(settings.focusStageDepth * 100)}%
+                    </span>
+                  </div>
+                  <input
+                    id="focus-depth-slider"
+                    type="range"
+                    min={0.1}
+                    max={0.88}
+                    step={0.02}
+                    value={settings.focusStageDepth}
+                    onChange={(e) =>
+                      onUpdateSettings({ focusStageDepth: parseFloat(e.target.value) })
+                    }
+                    className="museum-slider"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <div className="mb-1 flex items-center justify-between text-[10px]">
+                      <label htmlFor="focus-offset-x-slider" className="text-[#bfb5a4]">
+                        Shift X
+                      </label>
+                      <span className="font-mono text-[#dfc082]">
+                        {Math.round(settings.focusOffsetX * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="focus-offset-x-slider"
+                      type="range"
+                      min={-0.85}
+                      max={0.85}
+                      step={0.02}
+                      value={settings.focusOffsetX}
+                      onChange={(e) =>
+                        onUpdateSettings({ focusOffsetX: parseFloat(e.target.value) })
+                      }
+                      className="museum-slider"
+                    />
+                  </div>
+                  <div>
+                    <div className="mb-1 flex items-center justify-between text-[10px]">
+                      <label htmlFor="focus-offset-y-slider" className="text-[#bfb5a4]">
+                        Shift Y
+                      </label>
+                      <span className="font-mono text-[#dfc082]">
+                        {Math.round(settings.focusOffsetY * 100)}%
+                      </span>
+                    </div>
+                    <input
+                      id="focus-offset-y-slider"
+                      type="range"
+                      min={-0.65}
+                      max={0.65}
+                      step={0.02}
+                      value={settings.focusOffsetY}
+                      onChange={(e) =>
+                        onUpdateSettings({ focusOffsetY: parseFloat(e.target.value) })
+                      }
+                      className="museum-slider"
+                    />
+                  </div>
                 </div>
               </div>
             )}

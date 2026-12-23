@@ -270,6 +270,50 @@ describe('depthEstimator service', () => {
       expect(Object.keys(offlineMulti.sides)).toEqual(['left', 'right']);
       expect(offlineMulti.imageUrl).toMatch(/^data:image\/jpeg;base64,/);
     });
+
+    it('generates layered focus-object dioramas with contour cutouts (AI + offline fallback)', async () => {
+      const mockInfer = vi.fn().mockResolvedValue({
+        predicted_depth: { data: new Float32Array(48).map((_, i) => i), dims: [6, 8] },
+      });
+      const pipelineLoader = vi.fn(async () => mockInfer);
+      const service = new DepthEstimatorService({
+        detectBackend: async () => 'webgpu',
+        pipelineLoader,
+        loadImageBuffer: mockLoadedBuffer,
+      });
+
+      const job = {
+        backgroundSource: 'bg.jpg',
+        backgroundTitle: 'Conservatory',
+        objectSource: 'stag.jpg',
+        objectTitle: 'Highland Stag',
+        title: 'Stag in Conservatory',
+        contour: {
+          points: [
+            { x: 0.2, y: 0.2 },
+            { x: 0.8, y: 0.2 },
+            { x: 0.8, y: 0.8 },
+            { x: 0.2, y: 0.8 },
+          ],
+          featherPx: 4,
+          trimPx: 1,
+        },
+      };
+
+      const progress: DepthProgress[] = [];
+      const asset = await service.estimateFocusObjectDiorama(job, (p) => progress.push(p));
+      expect(asset.focusObject).toBeDefined();
+      expect(asset.focusObject?.hasContourMask).toBe(true);
+      expect(asset.focusObject?.imageUrl).toMatch(/^data:image\/png;base64,/);
+      expect(asset.focusObject?.depthMapUrl).toMatch(/^data:image\/png;base64,/);
+      expect(progress[progress.length - 1].stage).toBe('ready');
+
+      const offlineAsset = await service.estimateFocusObjectHeuristicFallback(job, (p) =>
+        progress.push(p),
+      );
+      expect(offlineAsset.backend).toBe('heuristic');
+      expect(offlineAsset.focusObject?.hasContourMask).toBe(true);
+    });
   });
 
   describe('defaultLoadImageBuffer', () => {

@@ -5,6 +5,7 @@ export interface TopBarProps {
   title: string;
   backend: InferenceBackend;
   sideCount?: number;
+  hasFocusObject?: boolean;
   onNewPhoto: () => void;
   onResetView: () => void;
   gyroSupported: boolean;
@@ -18,6 +19,7 @@ export function TopBar({
   title,
   backend,
   sideCount = 1,
+  hasFocusObject = false,
   onNewPhoto,
   onResetView,
   gyroSupported,
@@ -56,6 +58,17 @@ export function TopBar({
                 className="font-mono text-[10px] tracking-wider text-[#cfc4b0] uppercase"
               >
                 {sideCount} Sides
+              </span>
+            </>
+          )}
+          {hasFocusObject && (
+            <>
+              <span className="h-3.5 w-px bg-[#d6c198]/20" aria-hidden="true" />
+              <span
+                data-testid="focus-object-badge"
+                className="font-mono text-[10px] tracking-wider text-[#e5c88c] uppercase"
+              >
+                Focus Object
               </span>
             </>
           )}

@@ -18,6 +18,7 @@ import {
   type DioramaAsset,
   type DioramaSettings,
   type DioramaSide,
+  type FocusObjectJobInput,
   type MultiSideSamplePreset,
   type SamplePhoto,
   type SideImageInput,
@@ -28,11 +29,18 @@ export interface AppProps {
   estimator?: DepthEstimatorService;
 }
 
-interface PendingJob {
-  inputs: SideImageInput[];
-  title: string;
-  previewUrl?: string;
-}
+type PendingJob =
+  | {
+      kind: 'sides';
+      inputs: SideImageInput[];
+      title: string;
+      previewUrl?: string;
+    }
+  | {
+      kind: 'focus';
+      job: FocusObjectJobInput;
+      previewUrl?: string;
+    };
 
 export function App({ estimator = depthEstimatorService }: AppProps) {
   const samples = useMemo(() => getSamplePhotos(), []);
@@ -88,7 +96,7 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
 
   const runEstimationJob = useCallback(
     async (inputs: SideImageInput[], title: string, previewUrl?: string) => {
-      pendingJobRef.current = { inputs, title, previewUrl };
+      pendingJobRef.current = { kind: 'sides', inputs, title, previewUrl };
       setPreviewImageUrl(previewUrl);
       setProgress({
         stage: 'loading-model',
@@ -127,6 +135,48 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
     [estimator, clearPreviewUrl],
   );
 
+  const runFocusObjectJob = useCallback(
+    async (job: FocusObjectJobInput) => {
+      const previewUrl = job.objectPreviewUrl ?? job.backgroundPreviewUrl;
+      pendingJobRef.current = { kind: 'focus', job, previewUrl };
+      setPreviewImageUrl(previewUrl);
+      setProgress({
+        stage: 'loading-model',
+        progress: 4,
+        totalSides: 2,
+        completedSides: 0,
+        message: 'Preparing layered background & focus object pipeline…',
+      });
+
+      try {
+        const result = await estimator.estimateFocusObjectDiorama(job, (update) => {
+          setProgress(update);
+        });
+        setAsset(result);
+        setSettings((prev) => ({
+          ...prev,
+          showDepthMap: false,
+          focusScale: DEFAULT_DIORAMA_SETTINGS.focusScale,
+          focusOffsetX: DEFAULT_DIORAMA_SETTINGS.focusOffsetX,
+          focusOffsetY: DEFAULT_DIORAMA_SETTINGS.focusOffsetY,
+          focusStageDepth: DEFAULT_DIORAMA_SETTINGS.focusStageDepth,
+        }));
+        setFocusSideRequest(null);
+        setResetSignal((n) => n + 1);
+        setProgress({ stage: 'idle', progress: 100, message: '' });
+        clearPreviewUrl();
+      } catch (err) {
+        setProgress({
+          stage: 'error',
+          progress: 0,
+          message: 'Depth estimation failed',
+          errorDetail: err instanceof Error ? err.message : 'Unexpected model loading error.',
+        });
+      }
+    },
+    [estimator, clearPreviewUrl],
+  );
+
   const handleFileSelected = useCallback(
     (file: File) => {
       clearPreviewUrl();
@@ -136,7 +186,11 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
         previewObjectUrlRef.current = previewUrl;
       }
       const cleanTitle = file.name.replace(/\.[^.]+$/, '') || 'Uploaded Photograph';
-      void runEstimationJob([{ side: 'back', source: file, title: cleanTitle, previewUrl }], cleanTitle, previewUrl);
+      void runEstimationJob(
+        [{ side: 'back', source: file, title: cleanTitle, previewUrl }],
+        cleanTitle,
+        previewUrl,
+      );
     },
     [clearPreviewUrl, runEstimationJob],
   );
@@ -149,6 +203,14 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
       void runEstimationJob(inputs, title, primaryPreview);
     },
     [clearPreviewUrl, runEstimationJob],
+  );
+
+  const handleFocusObjectGenerate = useCallback(
+    (job: FocusObjectJobInput) => {
+      clearPreviewUrl();
+      void runFocusObjectJob(job);
+    },
+    [clearPreviewUrl, runFocusObjectJob],
   );
 
   const handleSampleSelected = useCallback(
@@ -172,33 +234,49 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
         title: entry.title,
         previewUrl: entry.url,
       }));
-      const primaryPreview = inputs.find((s) => s.side === 'back')?.previewUrl ?? inputs[0]?.previewUrl;
+      const primaryPreview =
+        inputs.find((s) => s.side === 'back')?.previewUrl ?? inputs[0]?.previewUrl;
       void runEstimationJob(inputs, preset.title, primaryPreview);
     },
     [clearPreviewUrl, runEstimationJob],
   );
 
   const handleRetry = useCallback(() => {
-    const job = pendingJobRef.current;
-    if (job) {
-      void runEstimationJob(job.inputs, job.title, job.previewUrl);
+    const pending = pendingJobRef.current;
+    if (!pending) return;
+    if (pending.kind === 'focus') {
+      void runFocusObjectJob(pending.job);
+    } else {
+      void runEstimationJob(pending.inputs, pending.title, pending.previewUrl);
     }
-  }, [runEstimationJob]);
+  }, [runEstimationJob, runFocusObjectJob]);
 
   const handleUseHeuristicFallback = useCallback(async () => {
-    const job = pendingJobRef.current;
-    if (!job) return;
+    const pending = pendingJobRef.current;
+    if (!pending) return;
     try {
       const result =
-        job.inputs.length === 1 &&
-        job.inputs[0].side === 'back' &&
-        !estimator.estimateMultiSideHeuristicFallback
-          ? await estimator.estimateHeuristicFallback(job.inputs[0].source, job.title, (update) => {
+        pending.kind === 'focus'
+          ? await estimator.estimateFocusObjectHeuristicFallback(pending.job, (update) => {
               setProgress(update);
             })
-          : await estimator.estimateMultiSideHeuristicFallback(job.inputs, job.title, (update) => {
-              setProgress(update);
-            });
+          : pending.inputs.length === 1 &&
+              pending.inputs[0].side === 'back' &&
+              !estimator.estimateMultiSideHeuristicFallback
+            ? await estimator.estimateHeuristicFallback(
+                pending.inputs[0].source,
+                pending.title,
+                (update) => {
+                  setProgress(update);
+                },
+              )
+            : await estimator.estimateMultiSideHeuristicFallback(
+                pending.inputs,
+                pending.title,
+                (update) => {
+                  setProgress(update);
+                },
+              );
 
       setAsset(result);
       setFocusSideRequest(null);
@@ -302,6 +380,8 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
     progress.stage === 'processing' ||
     progress.stage === 'error';
 
+  const hasFocusObject = Boolean(asset?.focusObject);
+
   return (
     <div
       data-testid="app-shell"
@@ -315,6 +395,7 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
           multiSidePreset={multiSidePreset}
           onFileSelected={handleFileSelected}
           onMultiSideGenerate={handleMultiSideGenerate}
+          onFocusObjectGenerate={handleFocusObjectGenerate}
           onSampleSelected={handleSampleSelected}
           onMultiSidePresetSelected={handleMultiSidePresetSelected}
           canInstallPwa={pwa.canInstall}
@@ -326,6 +407,7 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
             title={asset.title}
             backend={asset.backend}
             sideCount={populatedSides.length}
+            hasFocusObject={hasFocusObject}
             onNewPhoto={() => {
               gyro.disableGyroscope();
               setAsset(null);
@@ -365,6 +447,7 @@ export function App({ estimator = depthEstimatorService }: AppProps) {
             onResetSettings={handleResetSettings}
             populatedSides={populatedSides}
             onFocusSide={handleFocusSide}
+            hasFocusObject={hasFocusObject}
             gyroSupported={gyro.supported}
             gyroRequiresPrompt={gyro.requiresPermissionPrompt}
             gyroPermissionState={gyro.permissionState}

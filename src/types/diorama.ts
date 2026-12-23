@@ -46,6 +46,38 @@ export const SIDE_METADATA: Record<DioramaSide, SideMetadata> = {
   },
 };
 
+export interface ContourPoint {
+  x: number;
+  y: number;
+}
+
+export interface FocusContourConfig {
+  points: ContourPoint[];
+  featherPx: number;
+  trimPx: number;
+}
+
+export interface FocusObjectJobInput {
+  backgroundSource: File | string;
+  backgroundTitle: string;
+  backgroundPreviewUrl?: string;
+  objectSource: File | string;
+  objectTitle: string;
+  objectPreviewUrl?: string;
+  contour: FocusContourConfig;
+  title: string;
+}
+
+export interface DioramaFocusObjectAsset {
+  title: string;
+  imageUrl: string;
+  depthMapUrl: string;
+  width: number;
+  height: number;
+  aspectRatio: number;
+  hasContourMask: boolean;
+}
+
 export interface SideImageInput {
   side: DioramaSide;
   source: File | string;
@@ -95,6 +127,10 @@ export interface DioramaSettings {
   backdropCurvature: number;
   showDepthMap: boolean;
   autoParallax: boolean;
+  focusScale: number;
+  focusOffsetX: number;
+  focusOffsetY: number;
+  focusStageDepth: number;
 }
 
 export interface DepthProgress {
@@ -120,6 +156,7 @@ export interface DioramaAsset {
   backend: InferenceBackend;
   modelId: string;
   sides: Partial<Record<DioramaSide, DioramaSideAsset>>;
+  focusObject?: DioramaFocusObjectAsset;
 }
 
 export interface SamplePhoto {
@@ -146,4 +183,8 @@ export const DEFAULT_DIORAMA_SETTINGS: DioramaSettings = {
   backdropCurvature: 0.18,
   showDepthMap: false,
   autoParallax: false,
+  focusScale: 0.68,
+  focusOffsetX: 0,
+  focusOffsetY: -0.08,
+  focusStageDepth: 0.5,
 };

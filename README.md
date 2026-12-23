@@ -7,6 +7,7 @@ Live Demo: **https://azizou.github.io/diorama-lens/**
 ## Features
 
 - **Single-Photo & Multi-Side Diorama Builder**: Upload one photograph for instant relief, or upload up to **5 photographs for different interior sides** (**Back Backdrop**, **Left Wall**, **Right Wall**, **Floor Ground**, **Ceiling Canopy**), assign or swap which side each image belongs to, and generate a deep multi-walled 3D museum diorama.
+- **Focus Object & Contour Cutout Mode**: Pair any existing or custom background backdrop with a separate foreground focus object photograph, trace a click/freehand contour (or Center Oval preset) with adjustable **Edge Feather** and **Edge Trim** halo removal to eliminate background artifacts, and stage the 3D specimen's scale, forward pop (Z), and X/Y offset inside the shadowbox.
 - **In-Browser Monocular Depth Estimation**: Runs `depth-anything/Depth-Anything-V2-Small-hf` (with automatic ONNX mirror fallback) via `@huggingface/transformers`, preferring **WebGPU** with automatic **WASM** fallback and a live model download & per-side inference progress indicator.
 - **3D Museum Shadowbox Scene**: Constructed with Three.js (`@react-three/fiber` & `@react-three/drei`) featuring:
   - Mitered wooden/brass outer display frames with procedural wood-grain and brushed-metal textures

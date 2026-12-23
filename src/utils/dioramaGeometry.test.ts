@@ -3,6 +3,7 @@ import {
   CAMERA_CONSTRAINTS,
   clampViewingAngles,
   computeBoxDimensions,
+  computeFocusObjectTransform,
   computeParallaxLoopPose,
   computeSidePanelTransform,
   createCurvedDioramaGeometry,
@@ -95,6 +96,22 @@ describe('dioramaGeometry utilities', () => {
       expect(getSideFocusPose('floor').y).toBeGreaterThan(1);
       expect(getSideFocusPose('ceiling').y).toBeLessThan(-1);
       expect(Math.abs(getSideFocusPose('back').x)).toBeCloseTo(0, 5);
+    });
+
+    it('places focus objects in foreground Z space between backdrop and display glass', () => {
+      const dims = computeBoxDimensions(4 / 3, 3.8, 2.85, true);
+      const portraitObj = computeFocusObjectTransform(0.7, dims, {
+        scale: 0.7,
+        offsetX: 0.2,
+        offsetY: -0.1,
+        stageDepth: 0.5,
+      });
+      const wideObj = computeFocusObjectTransform(2.5, dims, { scale: 1.0, stageDepth: 0.8 });
+
+      expect(portraitObj.position[2]).toBeGreaterThan(dims.photoBaseZ);
+      expect(portraitObj.position[2]).toBeLessThan(dims.glassZ);
+      expect(wideObj.width).toBeLessThanOrEqual(dims.photoWidth);
+      expect(wideObj.position[2]).toBeGreaterThan(portraitObj.position[2]);
     });
   });
 

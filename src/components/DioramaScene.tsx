@@ -15,6 +15,7 @@ import type { TiltVector } from '../hooks/useDeviceOrientation';
 import {
   DIORAMA_SIDES,
   type DioramaAsset,
+  type DioramaFocusObjectAsset,
   type DioramaSettings,
   type DioramaSide,
   type DioramaSideAsset,
@@ -22,6 +23,7 @@ import {
 import {
   type BoxDimensions,
   computeBoxDimensions,
+  computeFocusObjectTransform,
   computeParallaxLoopPose,
   computeSidePanelTransform,
   createCurvedDioramaGeometry,
@@ -217,6 +219,78 @@ function DioramaPanelMesh({
   );
 }
 
+interface FocusObjectMeshProps {
+  assetId: string;
+  focusObject: DioramaFocusObjectAsset;
+  dims: BoxDimensions;
+  settings: DioramaSettings;
+}
+
+function FocusObjectMesh({ assetId, focusObject, dims, settings }: FocusObjectMeshProps) {
+  const materialRef = useRef<THREE.MeshStandardMaterial | null>(null);
+  const colorTexture = useLoadedTexture(focusObject.imageUrl, true);
+  const depthTexture = useLoadedTexture(focusObject.depthMapUrl, false);
+  const depthPreviewTexture = useLoadedTexture(focusObject.depthMapUrl, true);
+  const activeMap = settings.showDepthMap ? depthPreviewTexture : colorTexture;
+
+  useEffect(() => {
+    const material = materialRef.current;
+    if (!material) return;
+    material.map = activeMap;
+    material.displacementMap = depthTexture;
+    material.needsUpdate = true;
+  }, [activeMap, depthTexture]);
+
+  const transform = useMemo(
+    () =>
+      computeFocusObjectTransform(focusObject.aspectRatio, dims, {
+        scale: settings.focusScale,
+        offsetX: settings.focusOffsetX,
+        offsetY: settings.focusOffsetY,
+        stageDepth: settings.focusStageDepth,
+      }),
+    [
+      focusObject.aspectRatio,
+      dims,
+      settings.focusScale,
+      settings.focusOffsetX,
+      settings.focusOffsetY,
+      settings.focusStageDepth,
+    ],
+  );
+
+  const effectiveDisplacement = settings.depthIntensity * transform.displacementFactor;
+
+  if (!activeMap) {
+    return null;
+  }
+
+  return (
+    <mesh
+      name="diorama-focus-object-mesh"
+      position={transform.position}
+      castShadow
+      receiveShadow
+    >
+      <planeGeometry args={[transform.width, transform.height, 128, 128]} />
+      <meshStandardMaterial
+        ref={materialRef}
+        key={`${assetId}-focus-${settings.showDepthMap ? 'depth' : 'photo'}-${depthTexture ? 'disp' : 'nodisp'}`}
+        map={activeMap}
+        alphaMap={settings.showDepthMap ? colorTexture ?? undefined : undefined}
+        displacementMap={depthTexture ?? null}
+        displacementScale={depthTexture ? effectiveDisplacement : 0}
+        displacementBias={depthTexture ? -effectiveDisplacement * 0.15 : 0}
+        transparent
+        alphaTest={0.04}
+        side={THREE.DoubleSide}
+        roughness={0.72}
+        metalness={0.04}
+      />
+    </mesh>
+  );
+}
+
 function resolvePopulatedSides(asset: DioramaAsset): DioramaSideAsset[] {
   const fromMap = DIORAMA_SIDES.map((side) => asset.sides?.[side]).filter(
     (entry): entry is DioramaSideAsset => Boolean(entry),
@@ -257,11 +331,13 @@ function ShadowboxInterior({
     () => populatedSides.some((entry) => entry.side !== 'back'),
     [populatedSides],
   );
-  const constraints = useMemo(() => getCameraConstraints(hasAdjacentWalls), [hasAdjacentWalls]);
+  const hasFocusObject = Boolean(asset.focusObject);
+  const useDeepCabinet = hasAdjacentWalls || hasFocusObject;
+  const constraints = useMemo(() => getCameraConstraints(useDeepCabinet), [useDeepCabinet]);
 
   const dims = useMemo(
-    () => computeBoxDimensions(asset.aspectRatio, 3.8, 2.85, hasAdjacentWalls),
-    [asset.aspectRatio, hasAdjacentWalls],
+    () => computeBoxDimensions(asset.aspectRatio, 3.8, 2.85, useDeepCabinet),
+    [asset.aspectRatio, useDeepCabinet],
   );
   const frameStyle = FRAME_STYLES[settings.frameStyle];
   const spotlightHex = useMemo(() => kelvinToHex(settings.lightingWarmth), [settings.lightingWarmth]);
@@ -478,6 +554,16 @@ function ShadowboxInterior({
           />
         ))}
 
+        {/* Sculpted foreground focus object layer suspended inside the shadowbox */}
+        {asset.focusObject && (
+          <FocusObjectMesh
+            assetId={asset.id}
+            focusObject={asset.focusObject}
+            dims={dims}
+            settings={settings}
+          />
+        )}
+
         {/* Subtle reflective front museum glass pane */}
         {settings.glassReflection > 0.01 && (
           <group name="museum-glass-pane" position={[0, 0, dims.glassZ]}>
@@ -574,8 +660,9 @@ export function DioramaScene({
   exportPoseProgressRef,
   onCanvasReady,
 }: DioramaSceneProps) {
-  const isMultiSide = Object.keys(asset.sides ?? {}).some((side) => side !== 'back');
-  const constraints = getCameraConstraints(isMultiSide);
+  const isDeepScene =
+    Object.keys(asset.sides ?? {}).some((side) => side !== 'back') || Boolean(asset.focusObject);
+  const constraints = getCameraConstraints(isDeepScene);
 
   useEffect(() => {
     return () => {
